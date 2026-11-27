@@ -47,6 +47,7 @@ function renderShadowPass(eye, now) {
   }
   drawPlayerShadow(program, eye, now);
   renderDragonShadow(program, eye, now);
+  renderSceneModelShadows(program, eye, now);
   GB.hooks.drawShaderEntities('shadow', eye, now);
   copyDepthSnapshots(
     shadowFramebuffer,
@@ -393,6 +394,7 @@ function inspectorFinish(eye) {
   return true;
 }
 function renderScene(t) {
+  applySceneWorld();
   resize();
   if (GB.state.active) GB.hooks.animateAtlas((t - startTime) / 1000);
   gl.beginFrame();
@@ -401,13 +403,13 @@ function renderScene(t) {
   wgpuDbgFrameStart(t);
   inspectorPresented = false;
   inspectorCapturedTexture = null;
-  const now = (t - startTime) / 1000;
+  const now = GB.hooks.sceneClock() ?? (t - startTime) / 1000;
   advanceWorldClock(now);
   updateWeather(now);
   moveCamera(t);
   updateLightning(now, cameraPosition);
   updatePortal(now);
-  if (GB.hosted) {
+  if (hostMeshes()) {
     processChunkRebuilds();
     ensureWorldGeometry();
     if (!GB.state.active) streamWorldChunks();
@@ -430,7 +432,7 @@ function renderScene(t) {
   cameraGbufferViewMatrix[14] = 0;
   const submergedFov = eyeInWater(eye) ? 6 / 7 : 1;
   cameraProjectionMatrix = M4.perspective(
-    (GB.state.active && GB.state.follow && GB.state.fov) || CAMERA_FOV * submergedFov,
+    (GB.state.active && GB.state.follow && GB.state.fov) || GB.hooks.sceneFov() || CAMERA_FOV * submergedFov,
     width / height,
     CAMERA_NEAR,
     CAMERA_FAR,
@@ -575,6 +577,7 @@ function renderScene(t) {
   renderSigns(eye, now);
   renderDragon(eye, now);
   renderDragonRays(eye, now);
+  renderSceneModels(eye, now);
   gl.cpuMark?.('G-buffer encoding');
   copyDepthSnapshots(framebuffer, depthCopyFramebuffer, sceneDepthTextures, width, height);
   inspectorCapture('gbuffers_terrain');

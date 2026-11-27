@@ -303,6 +303,7 @@ function signVertices(sign, vanilla, lightAttr) {
 function renderSigns(eye, now) {
   if (
     GB.state.active ||
+    sceneVoid() ||
     window.wgpuDimension !== 'overworld' ||
     !signOakTexture ||
     !signGlyphWidths ||

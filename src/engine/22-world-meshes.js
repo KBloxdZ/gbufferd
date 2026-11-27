@@ -11,7 +11,7 @@ function destroyChunkMesh(mesh) {
 
 function refreshVisibleChunkMeshes() {
   visibleChunkMeshes = (
-    GB.hosted ? GB.hooks.meshList().filter(mesh => mesh.indexCount || mesh.waterIndexCount) : [...worldChunks.values()]
+    hostMeshes() ? GB.hooks.meshList().filter(mesh => mesh.indexCount || mesh.waterIndexCount) : [...worldChunks.values()]
   ).sort((a, b) => {
     const ad = (a.chunkX - meshedChunkX) ** 2 + (a.chunkZ - meshedChunkZ) ** 2,
       bd = (b.chunkX - meshedChunkX) ** 2 + (b.chunkZ - meshedChunkZ) ** 2;
@@ -38,7 +38,7 @@ function ensureWorldGeometry(force = false) {
       worldChunks.delete(chunkKey);
     }
   pendingChunkKeys = (
-    GB.hosted
+    hostMeshes()
       ? [
           ...new Set([
             ...pendingChunkKeys.filter(key => desired.has(key) && key !== meshJob?.key),

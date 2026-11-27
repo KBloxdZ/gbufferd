@@ -205,6 +205,7 @@ function packEntityId(name) {
 }
 function playerShadowEnabled() {
   return (
+    !sceneVoid() &&
     String(activePackProperties.shadowPlayer ?? 'true')
       .trim()
       .toLowerCase() !== 'false'

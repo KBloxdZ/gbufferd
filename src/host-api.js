@@ -46,6 +46,10 @@ window.GBufferd = (() => {
     sourceTexturesReady: () => {},
     canvasSize: () => null,
     beforePresent: () => {},
+    sceneWorld: () => null,
+    sceneModels: () => [],
+    sceneFov: () => null,
+    sceneClock: () => null,
   };
   const api = {
     version: 1,

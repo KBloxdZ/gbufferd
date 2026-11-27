@@ -120,7 +120,7 @@ let portalTime = 0,
   portalLast = null,
   portalOverlay = null;
 function updatePortal(now) {
-  if (GB.state.active) return;
+  if (GB.state.active || sceneVoid()) return;
   const dt = portalLast === null ? 0 : Math.min(0.25, Math.max(0, now - portalLast));
   portalLast = now;
   if (!portalsReady) {

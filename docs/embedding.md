@@ -167,3 +167,30 @@ camera, light) uses the host hooks in `src/host-api.js` instead: the game page s
 GBufferd page loads (or the iframe's parent has it), and GBufferd calls the game's functions for geometry, collision,
 sky light, fog and so on. Every hook has a default that does nothing, so a host only fills in what it needs. The
 full list of hooks is the `defaults` object at the top of `src/host-api.js`.
+
+### Your own small world: scenes and animations
+
+A page that only has a block world and a few models (a voxel animation, a map preview) doesn't need to build meshes.
+It hands over blocks and posed models, and GBufferd meshes and lights them itself. GBufferd's own terrain, trees,
+plants, portal and sign stay away as soon as `sceneWorld` is set.
+
+```js
+window.gbufferdHost = {
+  boot(api) {
+    api.registerHooks({
+      // all blocks once; raise revision when they change
+      sceneWorld: () => ({ revision: 1, blocks: [[0, 64, 0, 'grass'], [0, 63, 0, 'dirt'], [3, 65, 2, 'oak_log']] }),
+      // posed models of this frame: triangles in world space, 8 floats a vertex (position, normal, uv on the skin)
+      sceneModels: () => [{ id: 'steve', texture: skinCanvas, vertices: steveTriangles, entity: 'player' }],
+      sceneFov: () => (73 * Math.PI) / 180, // vertical field of view
+      sceneClock: () => videoTime, // seconds for frameTimeCounter, null for the real clock
+      nativeClockTicks: () => 2300, // world time stays here
+      canvasSize: () => [1080, 1920], // render size, null for the iframe size
+    });
+  },
+};
+```
+
+Move the camera with `GBufferd.embedMethods.setCamera(...)` every frame. `GBufferd.renderedFrames()` counts finished
+frames, so a recorder can wait for it to grow and then copy the canvas. Block names are the ones GBufferd knows
+(`grass`, `dirt`, `stone`, `sand`, `gravel`, `snow`, `oak_log`, `oak_leaves`, `birch_log`, ...).

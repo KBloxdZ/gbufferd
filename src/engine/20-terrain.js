@@ -64,6 +64,7 @@ function riverColumn(x, z) {
   return { distance: Math.min(main, branch), width };
 }
 function terrainHeight(x, z) {
+  if (sceneVoid()) return SCENE_VOID_HEIGHT;
   const wx = x + gradientNoise(x + 913, z - 247, 190, 0x154a) * 45;
   const wz = z + gradientNoise(x - 531, z + 821, 190, 0x648e) * 45;
   const continents = fractalNoise(wx, wz, 330, 0x51f15e, 3);
@@ -80,6 +81,7 @@ function terrainHeight(x, z) {
   return Math.floor(bed * (1 - bank) + natural * bank);
 }
 function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
+  if (sceneVoid()) return { height, slope, forest: 0, surface: 'void', water: false, alpine: false };
   const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3));
   const snowLine = 142 + gradientNoise(x, z, 42, 0x2857) * 12;
   const exposed = height > 112 && (slope >= 3 || height > 132 + gradientNoise(x, z, 28, 0x72f1) * 10);
@@ -550,6 +552,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     for (let x = minX; x <= maxX; x++) {
       const col = columnAt(x, z),
         height = col.height;
+      if (col.surface === 'void') continue;
       minY = Math.min(minY, height);
       maxY = Math.max(maxY, height + 2);
       if (!treeBlocks.has(key(x, height + 1, z))) emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
