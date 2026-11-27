@@ -5,24 +5,73 @@ const SCENE_VOID_HEIGHT = -512;
 const sceneVoid = () => GB.hooks.sceneWorld !== GB.defaults.sceneWorld;
 // hosts like iris_bloxd hand over finished chunk meshes, a host with sceneWorld lets gbufferd mesh the blocks
 const hostMeshes = () => GB.hosted && !sceneVoid();
-let sceneWorldRevision = null;
+let sceneChunkRadius = null,
+  sceneWorldRevision = null,
+  sceneWaterRevision = null,
+  sceneWorldData = null;
+const sceneWater = new Map(),
+  sceneWaterByChunk = new Map();
+const sceneWorldNow = () => (sceneVoid() ? (sceneWorldData ??= GB.hooks.sceneWorld()) : null);
+// height(x, z) gives a heightmap world (grass on top, dirtDepth dirt, stone below), without it there is only blocks
+function sceneHeight(x, z) {
+  const height = sceneWorldNow()?.height;
+  return height ? Math.floor(height(x, z)) : SCENE_VOID_HEIGHT;
+}
+const sceneChunkKey = (x, z) => Math.floor(x / CHUNK_SIZE) + ',' + Math.floor(z / CHUNK_SIZE);
+function setSceneWater(cells) {
+  const touched = new Set();
+  const touch = (x, z) => {
+    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) touched.add(sceneChunkKey(x + dx, z + dz));
+  };
+  for (const k of sceneWater.keys()) {
+    const [x, , z] = k.split(',').map(Number);
+    touch(x, z);
+  }
+  sceneWater.clear();
+  sceneWaterByChunk.clear();
+  for (const [x, y, z, level = 0] of cells || []) {
+    const k = x + ',' + y + ',' + z,
+      chunk = sceneChunkKey(x, z);
+    sceneWater.set(k, level);
+    if (!sceneWaterByChunk.has(chunk)) sceneWaterByChunk.set(chunk, new Set());
+    sceneWaterByChunk.get(chunk).add(k);
+    touch(x, z);
+  }
+  return touched;
+}
 
 function applySceneWorld() {
   if (!sceneVoid()) return;
   const world = GB.hooks.sceneWorld();
   if (!world) return;
-  const revision = world.revision ?? 0;
-  if (revision === sceneWorldRevision) return;
+  sceneWorldData = world;
+  const revision = world.revision ?? 0,
+    waterRevision = world.waterRevision ?? 0;
+  if (revision === sceneWorldRevision) {
+    // only the water moved: rebuild the chunks around the old and new cells
+    if (waterRevision === sceneWaterRevision) return;
+    sceneWaterRevision = waterRevision;
+    for (const key of setSceneWater(world.water)) if (worldChunks.has(key)) rebuildChunkNow(key);
+    refreshVisibleChunkMeshes();
+    return;
+  }
   sceneWorldRevision = revision;
+  sceneWaterRevision = waterRevision;
+  // the host knows how far its world is meant to be seen, no need to mesh past that
+  sceneChunkRadius ??= RENDER_CHUNK_RADIUS;
+  RENDER_CHUNK_RADIUS = world.viewDistance
+    ? Math.max(2, Math.min(sceneChunkRadius, Math.ceil(world.viewDistance / CHUNK_SIZE)))
+    : sceneChunkRadius;
+  setSceneWater(world.water);
   for (const set of Object.values(window.wgpuPortals || {})) set?.clear?.();
   placedBlocks.clear();
   placedByChunk.clear();
   removedBlocks.clear();
   removedByChunk.clear();
-  for (const [x, y, z, type] of world.blocks) {
+  for (const [x, y, z, type] of world.blocks || []) {
     if (!type) continue;
     const k = x + ',' + y + ',' + z,
-      chunk = Math.floor(x / CHUNK_SIZE) + ',' + Math.floor(z / CHUNK_SIZE);
+      chunk = sceneChunkKey(x, z);
     placedBlocks.set(k, type);
     if (!placedByChunk.has(chunk)) placedByChunk.set(chunk, new Set());
     placedByChunk.get(chunk).add(k);
@@ -144,3 +193,16 @@ function renderSceneModelShadows(baseProgram, eye, now) {
 
 // a host that records video waits for this to grow before it reads the canvas
 GB.renderedFrames = () => renderedFrameCounter;
+
+// chunks near the camera that are not meshed yet, a host waits for 0 before it shows the picture
+GB.sceneMissingChunks = (radius = 3) => {
+  const cx = Math.floor(cameraPosition[0] / CHUNK_SIZE),
+    cz = Math.floor(cameraPosition[2] / CHUNK_SIZE);
+  let missing = 0;
+  for (let dz = -radius; dz <= radius; dz++)
+    for (let dx = -radius; dx <= radius; dx++) {
+      const key = cx + dx + ',' + (cz + dz);
+      if (!worldChunks.has(key) && (!sceneVoid() || sceneWorldNow()?.height || placedByChunk.has(key))) missing++;
+    }
+  return missing;
+};

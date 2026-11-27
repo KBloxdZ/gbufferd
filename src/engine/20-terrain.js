@@ -64,7 +64,7 @@ function riverColumn(x, z) {
   return { distance: Math.min(main, branch), width };
 }
 function terrainHeight(x, z) {
-  if (sceneVoid()) return SCENE_VOID_HEIGHT;
+  if (sceneVoid()) return sceneHeight(x, z);
   const wx = x + gradientNoise(x + 913, z - 247, 190, 0x154a) * 45;
   const wz = z + gradientNoise(x - 531, z + 821, 190, 0x648e) * 45;
   const continents = fractalNoise(wx, wz, 330, 0x51f15e, 3);
@@ -81,7 +81,17 @@ function terrainHeight(x, z) {
   return Math.floor(bed * (1 - bank) + natural * bank);
 }
 function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
-  if (sceneVoid()) return { height, slope, forest: 0, surface: 'void', water: false, alpine: false };
+  if (sceneVoid())
+    return {
+      height,
+      slope,
+      forest: 0,
+      surface: height > SCENE_VOID_HEIGHT ? 'grass' : 'void',
+      water: false,
+      alpine: false,
+      scene: true,
+      dirtDepth: sceneWorldNow()?.dirtDepth ?? 3,
+    };
   const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3));
   const snowLine = 142 + gradientNoise(x, z, 42, 0x2857) * 12;
   const exposed = height > 112 && (slope >= 3 || height > 132 + gradientNoise(x, z, 28, 0x72f1) * 10);
@@ -114,6 +124,7 @@ function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
         const col = columnAt(x, z);
         if (
           col.surface !== 'grass' ||
+          col.scene ||
           col.height > 133 ||
           col.slope > 3 ||
           hashNoise(x, z, 0x4f1bb) > 0.08 + col.forest * 0.6
@@ -257,7 +268,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
       ? null
       : y === col.height
         ? col.surface
-        : y >= col.height - 3 && col.surface === 'grass'
+        : y >= col.height - (col.dirtDepth ?? 3) && col.surface === 'grass'
           ? 'dirt'
           : 'stone';
   };
@@ -562,7 +573,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
         for (let y = neighborHeight + 1; y <= height; y++)
           if (!treeBlocks.has(key(x + dx, y, z + dz))) emitFace(x, y, z, terrainType(x, y, z), face, [dx, dy, dz]);
       }
-      if (col.surface !== 'grass' || treeBlocks.has(key(x, height + 1, z))) continue;
+      if (col.surface !== 'grass' || col.scene || treeBlocks.has(key(x, height + 1, z))) continue;
       const coverage = 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392)),
         chance = hashNoise(x, z, 0x958c);
       if (chance > coverage) continue;
@@ -693,6 +704,51 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
         [x, RIVER_LEVEL, z],
       );
     }
+  }
+  // water a host placed (a bucket in an animation): flat cells with the minecraft heights, sides where it is open
+  for (const cellKey of sceneWaterByChunk.get(chunkX + ',' + chunkZ) || []) {
+    const [x, y, z] = cellKey.split(',').map(Number),
+      covered = sceneWater.has(key(x, y + 1, z)),
+      tint = [0.247, 0.463, 0.894, 1],
+      material = packBlockId('water', 32000),
+      center = [x + 0.5, y + 0.5, z + 0.5],
+      block = [x, y, z];
+    const open = (dx, dy, dz) => !sceneWater.has(key(x + dx, y + dy, z + dz)) && !blockTypeAt(x + dx, y + dy, z + dz);
+    const both = (a, b, c, d, n) => {
+      quad(a, b, c, d, n, 'water_still', material, tint, center, block);
+      quad(a, d, c, b, n.map(v => -v), 'water_still', material, tint, center, block);
+    };
+    // corner heights like minecraft: the cells around a corner averaged, sources count ten times, air pulls it down
+    const surface = (wx, wz) => {
+      const k = key(wx, y, wz);
+      if (sceneWater.has(k)) return sceneWater.has(key(wx, y + 1, wz)) ? 1 : (8 - Math.min(7, sceneWater.get(k))) / 9;
+      return blockTypeAt(wx, y, wz) ? null : 0;
+    };
+    const corner = (cx, cz) => {
+      if (covered) return y + 1;
+      let sum = 0,
+        weight = 0;
+      for (const [dx, dz] of [[-1, -1], [-1, 0], [0, -1], [0, 0]]) {
+        const h = surface(x + cx + dx, z + cz + dz);
+        if (h === 1) return y + 1;
+        if (h === null) continue;
+        const w = h >= 0.8 ? 10 : 1;
+        sum += h * w;
+        weight += w;
+      }
+      return y + (weight ? sum / weight : 0);
+    };
+    const h00 = corner(0, 0),
+      h01 = corner(0, 1),
+      h11 = corner(1, 1),
+      h10 = corner(1, 0);
+    maxY = Math.max(maxY, h00, h01, h11, h10);
+    if (!covered) both([x, h00, z], [x, h01, z + 1], [x + 1, h11, z + 1], [x + 1, h10, z], [0, 1, 0]);
+    if (open(0, -1, 0)) both([x, y, z], [x + 1, y, z], [x + 1, y, z + 1], [x, y, z + 1], [0, -1, 0]);
+    if (open(0, 0, -1)) both([x, y, z], [x, h00, z], [x + 1, h10, z], [x + 1, y, z], [0, 0, -1]);
+    if (open(0, 0, 1)) both([x + 1, y, z + 1], [x + 1, h11, z + 1], [x, h01, z + 1], [x, y, z + 1], [0, 0, 1]);
+    if (open(-1, 0, 0)) both([x, y, z + 1], [x, h01, z + 1], [x, h00, z], [x, y, z], [-1, 0, 0]);
+    if (open(1, 0, 0)) both([x + 1, y, z], [x + 1, h10, z], [x + 1, h11, z + 1], [x + 1, y, z + 1], [1, 0, 0]);
   }
   for (const portalKey of window.wgpuPortals?.overworld || []) {
     const [px, py, pz] = portalKey.split(',').map(Number);

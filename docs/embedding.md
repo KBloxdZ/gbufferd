@@ -191,6 +191,12 @@ window.gbufferdHost = {
 };
 ```
 
+A world that is mostly generated terrain doesn't need a block list for it: give `height(x, z)` (the y of the
+grass, with `dirtDepth` dirt and stone below) and put only the extra blocks (trees, buildings) in `blocks`.
+`viewDistance` limits how far GBufferd meshes. Water goes in `water` as `[x, y, z, level]` (level 0 is a source,
+7 the thinnest) with its own `waterRevision`; when only that changes, just the chunks around the water are rebuilt.
+`GBufferd.sceneMissingChunks(radius)` tells how many chunks near the camera still have to be meshed.
+
 Move the camera with `GBufferd.embedMethods.setCamera(...)` every frame. `GBufferd.renderedFrames()` counts finished
 frames, so a recorder can wait for it to grow and then copy the canvas. Block names are the ones GBufferd knows
 (`grass`, `dirt`, `stone`, `sand`, `gravel`, `snow`, `oak_log`, `oak_leaves`, `birch_log`, ...).
