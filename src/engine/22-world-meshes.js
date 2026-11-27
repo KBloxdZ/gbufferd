@@ -29,6 +29,8 @@ function ensureWorldGeometry(force = false) {
   for (let dz = -RENDER_CHUNK_RADIUS; dz <= RENDER_CHUNK_RADIUS; dz++)
     for (let dx = -RENDER_CHUNK_RADIUS; dx <= RENDER_CHUNK_RADIUS; dx++) {
       if (dx * dx + dz * dz > (RENDER_CHUNK_RADIUS + 0.5) ** 2) continue;
+      // a host world is empty outside its blocks, no need to mesh hundreds of void chunks
+      if (sceneVoid() && !placedByChunk.has(`${chunkX + dx},${chunkZ + dz}`)) continue;
       if (!GB.state.active || GB.hooks.hasColumn(chunkX + dx, chunkZ + dz))
         desired.add(`${chunkX + dx},${chunkZ + dz}`);
     }
