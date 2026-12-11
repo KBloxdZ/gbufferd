@@ -137,7 +137,8 @@ html.cx #testBadge:focus-visible {
   opacity: 0;
   transition: opacity 0.25s;
 }
-html.cx-busy #cx .cx-worm {
+html.cx-busy #cx .cx-worm,
+html.cx-dh-loading #cx .cx-worm {
   opacity: 1;
 }
 #cx .cx-worm i {

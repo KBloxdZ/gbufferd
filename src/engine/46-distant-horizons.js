@@ -9,7 +9,10 @@ const DH_CHUNKS = 1024,
   DH_SPLIT = [0, 6, 5, 4, 2.5, 2, 2, 2],
   DH_MAX_QUADS = 16384,
   DH_VERTEX_BYTES = 24;
-const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12 };
+const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
+const DH_TREE_LEVELS = 3,
+  DH_CHUNK = 16,
+  DH_SPAWN = [SPAWN_X, SPAWN_Z];
 const DH_SURFACES = ['grass', 'sand', 'gravel', 'snow', 'stone'];
 const dh = {
   tiles: new Map(),
@@ -303,6 +306,12 @@ function dhBlockColors() {
     gravel: get('gravel', [131, 127, 126]),
     snow: get('snow', [249, 254, 254]),
     water: tint(get('water_still', [180, 180, 180]), [0.247, 0.463, 0.894]),
+    oakLeaves: leaves,
+    birchLeaves: tint(get('birch_leaves', [140, 140, 140]), [128 / 255, 167 / 255, 85 / 255]),
+    spruceLeaves: tint(get('spruce_leaves', [140, 140, 140]), [97 / 255, 153 / 255, 97 / 255]),
+    oakLog: get('oak_log', [109, 85, 50]),
+    birchLog: get('birch_log', [216, 215, 210]),
+    spruceLog: get('spruce_log', [58, 37, 16]),
   };
   return dh.colors;
 }
@@ -333,6 +342,8 @@ function dhMeshTile(tile, data, offset) {
     maxY = -Infinity;
   const at = (i, j) => data[offset + (j + 1) * DH_SIDE + (i + 1)];
   const heightOf = v => (v & 0x7ff) - 1024;
+  // coarse cells snap to their own size, so far terrain reads as big blocks and not as thin columns
+  const topOf = s > 1 ? v => Math.round((heightOf(v) + 1) / s) * s : v => heightOf(v) + 1;
   const vertex = (o, x, y, z, normal, color, material) => {
     f32[o] = x;
     f32[o + 1] = y;
@@ -397,10 +408,10 @@ function dhMeshTile(tile, data, offset) {
     }
   };
   // top faces: runs along x, runs with the same span and key in the next row grow into one rectangle
-  const topKey = v => (v & 0x3fff) | ((v >>> 20) << 14);
+  const topKey = v => (topOf(v) + 1024) | (((v >> 11) & 7) << 12) | ((v >>> 20) << 16);
   let open = new Map();
   const emitTop = rect => {
-    const y = heightOf(rect.value) + 1,
+    const y = topOf(rect.value),
       [color, material] = topPacked(rect.value);
     quad(
       tile.x0 + rect.start * s, y, tile.z0 + rect.z0 * s,
@@ -430,7 +441,7 @@ function dhMeshTile(tile, data, offset) {
     for (const rect of open.values()) emitTop(rect);
     open = next;
     for (let i = 0; i < DH_TILE; i++) {
-      const top = heightOf(at(i, j)) + 1;
+      const top = topOf(at(i, j));
       minY = Math.min(minY, top - 2 * s);
       maxY = Math.max(maxY, top);
     }
@@ -455,9 +466,9 @@ function dhMeshTile(tile, data, offset) {
           const i = alongX ? b : a,
             j = alongX ? a : b;
           value = at(i, j);
-          top = heightOf(value) + 1;
+          top = topOf(value);
           const border = i + di < 0 || i + di >= DH_TILE || j + dj < 0 || j + dj >= DH_TILE,
-            neighbor = heightOf(at(i + di, j + dj)) + 1;
+            neighbor = topOf(at(i + di, j + dj));
           bottom = border ? Math.min(neighbor, top) - 2 * s : neighbor;
           valid = top > bottom;
         }
@@ -479,6 +490,10 @@ function dhMeshTile(tile, data, offset) {
       }
     }
   }
+  if (tile.level < DH_TREE_LEVELS) dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
+    minY = Math.min(minY, low);
+    maxY = Math.max(maxY, high);
+  });
   const opaqueQuads = quads,
     waterY = RIVER_LEVEL + 0.875,
     waterColor = dhPackColor(colors.water);
@@ -506,6 +521,9 @@ function dhWorkerSource() {
   return [
     `const DH_TILE = ${DH_TILE}, DH_SIDE = ${DH_SIDE}, DH_MAX_QUADS = ${DH_MAX_QUADS}, DH_VERTEX_BYTES = ${DH_VERTEX_BYTES}, RIVER_LEVEL = ${RIVER_LEVEL};`,
     `const DH_MATERIAL = ${JSON.stringify(DH_MATERIAL)}, DH_SURFACES = ${JSON.stringify(DH_SURFACES)};`,
+    `const DH_TREE_LEVELS = ${DH_TREE_LEVELS}, DH_CHUNK = ${DH_CHUNK}, DH_SPAWN = ${JSON.stringify(DH_SPAWN)};`,
+    String(hashNoise),
+    String(dhMeshTrees),
     `const dhPackColor = ${dhPackColor};`,
     `const DH_NORMALS = ${JSON.stringify(DH_NORMALS)};`,
     'const dh = {};',
@@ -565,12 +583,65 @@ function dhSendToWorkers() {
     dh.jobs.set(id, { tile, generation: dh.generation });
     target.busy++;
     target.worker.postMessage(
-      { id, tile: { x0: tile.x0, z0: tile.z0, size: tile.size }, data: slice, colors: target.colors === colors ? null : colors },
+      { id, tile: { x0: tile.x0, z0: tile.z0, size: tile.size, level: tile.level }, data: slice, colors: target.colors === colors ? null : colors },
       [slice.buffer],
     );
     target.colors = colors;
   }
   return true;
+}
+
+// the same four tree slots per chunk as the real terrain, drawn as a trunk and a few leaf boxes
+function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
+  const box = (x0, y0, z0, x1, y1, z1, color, material) => {
+    if (y1 <= y0) return;
+    quad(x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, DH_NORMALS.up, color, material);
+    quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, DH_NORMALS.west, color, material);
+    quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, DH_NORMALS.east, color, material);
+    quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, DH_NORMALS.north, color, material);
+    quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, DH_NORMALS.south, color, material);
+    grow(y0, y1);
+  };
+  const packed = {};
+  const paint = name => (packed[name] ??= dhPackColor(colors[name]));
+  const chunks = tile.size / DH_CHUNK,
+    cx0 = Math.floor(tile.x0 / DH_CHUNK),
+    cz0 = Math.floor(tile.z0 / DH_CHUNK);
+  for (let cz = cz0; cz < cz0 + chunks; cz++)
+    for (let cx = cx0; cx < cx0 + chunks; cx++)
+      for (let slot = 0; slot < 4; slot++) {
+        const x = cx * DH_CHUNK + (slot % 2) * 8 + 2 + Math.floor(hashNoise(cx, cz, 0x7135 + slot) * 4),
+          z = cz * DH_CHUNK + Math.floor(slot / 2) * 8 + 2 + Math.floor(hashNoise(cz, cx, 0x291d + slot) * 4),
+          i = Math.floor((x - tile.x0) / s),
+          j = Math.floor((z - tile.z0) / s),
+          value = at(i, j);
+        if (((value >> 11) & 7) !== 0) continue;
+        const height = heightOf(value),
+          forest = ((value >>> 16) & 255) / 255;
+        if (height > 133 || hashNoise(x, z, 0x4f1bb) > 0.08 + forest * 0.6) continue;
+        if (s === 1) {
+          let slope = 0;
+          for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) slope = Math.max(slope, Math.abs(heightOf(at(i + di, j + dj)) - height));
+          if (slope > 3) continue;
+        }
+        if (Math.hypot(x - DH_SPAWN[0], z - DH_SPAWN[1]) < 4) continue;
+        const species = height > 106 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak',
+          trunk = (species === 'spruce' ? 8 : species === 'birch' ? 6 : 4) + Math.floor(hashNoise(x, z, 0x93e5) * 3),
+          base = s === 1 ? height + 1 : topOf(value),
+          crown = base + trunk,
+          leaves = paint(species + 'Leaves'),
+          log = paint(species + 'Log');
+        if (species === 'spruce') {
+          box(x, base, z, x + 1, base + 3, z + 1, log, DH_MATERIAL.wood);
+          box(x - 3, base + 3, z - 3, x + 4, crown - 3, z + 4, leaves, DH_MATERIAL.leaves);
+          box(x - 2, crown - 3, z - 2, x + 3, crown, z + 3, leaves, DH_MATERIAL.leaves);
+          box(x - 1, crown, z - 1, x + 2, crown + 2, z + 2, leaves, DH_MATERIAL.leaves);
+        } else {
+          box(x, base, z, x + 1, crown - 2, z + 1, log, DH_MATERIAL.wood);
+          box(x - 2, crown - 2, z - 2, x + 3, crown, z + 3, leaves, DH_MATERIAL.leaves);
+          box(x - 1, crown, z - 1, x + 2, crown + 2, z + 2, leaves, DH_MATERIAL.leaves);
+        }
+      }
 }
 
 function dhSharedBuffers() {
@@ -600,7 +671,9 @@ function dhUpload(tile, mesh) {
   gl.vertexAttribLayout(3, dh.constantBuffer, 'float32x4', 0, 0);
   gl.vertexAttribLayout(2, dh.constantBuffer, 'float32x4', 0, 16);
   gl.bindVertexArray(null);
-  Object.assign(tile, { vao, vertexBuffer, ...mesh, bytes: null, state: 'ready' });
+  const waterBytes = mesh.waterQuads ? mesh.bytes.slice(mesh.opaqueQuads * 4 * DH_VERTEX_BYTES) : null;
+  Object.assign(tile, { vao, vertexBuffer, ...mesh, bytes: null, waterBytes, state: 'ready' });
+  dh.waterDirty = true;
 }
 function dhDestroy(tile) {
   if (tile.vao) {
@@ -608,7 +681,9 @@ function dhDestroy(tile) {
     gl.deleteBuffer(tile.vertexBuffer);
   }
   tile.vao = null;
+  tile.waterBytes = null;
   tile.state = 'gone';
+  dh.waterDirty = true;
 }
 function dhClear() {
   dh.generation = (dh.generation || 0) + 1;
@@ -623,10 +698,12 @@ function dhClear() {
   dh.wanted = [];
   dh.centerX = dh.centerZ = NaN;
   dh.colors = null;
+  dh.waterBuilt = 0;
+  dh.waterDirty = true;
   dh.stats = { ready: 0, total: 0 };
 }
 
-function dhUpdate(budgetMs = 6) {
+function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
   if (!dhActive()) {
     if (dh.tiles.size || dh.retiring.size) dhClear();
     return;
@@ -658,7 +735,7 @@ function dhUpdate(budgetMs = 6) {
     const { tile, mesh } = dh.uploadQueue.shift();
     if (dh.tiles.get(tile.key) === tile && tile.state === 'generating') dhUpload(tile, mesh);
   }
-  if (!dh.inFlight && dh.queue.length && dh.meshQueue.length < DH_BATCH) {
+  if (!dh.inFlight && dh.queue.length && dh.meshQueue.length < DH_BATCH && dh.uploadQueue.length < DH_BATCH) {
     const batch = dh.queue.splice(0, DH_BATCH);
     for (const tile of batch) tile.state = 'generating';
     dhGenerate(batch);
@@ -706,6 +783,7 @@ function dhVisibleTiles() {
   if (dh.coverStamp !== stamp) {
     dh.coverStamp = stamp;
     for (const tile of dh.wanted) tile.covered = dhCoveredByChunks(tile);
+    dh.waterDirty = true;
   }
   for (const tile of dh.wanted) if (tile.state === 'ready' && !tile.covered && visible(tile)) list.push(tile);
   for (const tile of dh.retiring) if (tile.vao && visible(tile)) list.push(tile);
@@ -759,10 +837,55 @@ function renderDistantTerrain(eye, now) {
   copyDepthSnapshots(framebuffer, depthCopyFramebuffer, dh.depthTextures, width, height);
   inspectorCapture('dh_terrain');
 }
+// all water of the visible tiles sits in one buffer, a water program binds a lot per draw
+function dhWaterMesh() {
+  const now = performance.now();
+  if (!dh.waterDirty || now - (dh.waterBuilt || 0) < 250) return dh.water;
+  dh.waterDirty = false;
+  dh.waterBuilt = now;
+  const parts = [];
+  let quads = 0;
+  for (const tile of dh.wanted) if (tile.state === 'ready' && !tile.covered && tile.waterBytes) parts.push(tile.waterBytes);
+  for (const tile of dh.retiring) if (tile.waterBytes) parts.push(tile.waterBytes);
+  const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  quads = bytes.length / (4 * DH_VERTEX_BYTES);
+  const water = (dh.water ??= { vao: null, vertexBuffer: null, indexBuffer: null, capacity: 0, quads: 0 });
+  water.quads = quads;
+  if (!quads) return water;
+  dhSharedBuffers();
+  if (!water.vao) {
+    water.vao = gl.createVertexArray();
+    water.vertexBuffer = gl.createBuffer();
+    water.indexBuffer = gl.createBuffer();
+  }
+  gl.bindVertexArray(water.vao);
+  if (quads > water.capacity) {
+    water.capacity = Math.max(1024, 2 ** Math.ceil(Math.log2(quads)));
+    const indices = new Uint32Array(water.capacity * 6);
+    for (let q = 0; q < water.capacity; q++) indices.set([q * 4, q * 4 + 1, q * 4 + 2, q * 4 + 2, q * 4 + 3, q * 4], q * 6);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, water.indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+  } else gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, water.indexBuffer);
+  gl.bindBuffer(gl.ARRAY_BUFFER, water.vertexBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.DYNAMIC_DRAW);
+  gl.vertexAttribLayout(0, water.vertexBuffer, 'float32x3', DH_VERTEX_BYTES, 0);
+  gl.vertexAttribLayout(1, water.vertexBuffer, 'snorm8x4', DH_VERTEX_BYTES, 12);
+  gl.vertexAttribLayout(4, water.vertexBuffer, 'unorm8x4', DH_VERTEX_BYTES, 16);
+  gl.vertexAttribLayout(8, water.vertexBuffer, 'sint32', DH_VERTEX_BYTES, 20);
+  gl.vertexAttribLayout(3, dh.constantBuffer, 'float32x4', 0, 0);
+  gl.vertexAttribLayout(2, dh.constantBuffer, 'float32x4', 0, 16);
+  gl.bindVertexArray(null);
+  return water;
+}
 function renderDistantWater(eye, now) {
   if (!dhActive() || !dh.depth) return;
-  const tiles = dhVisibleTiles().filter(tile => tile.waterQuads);
-  if (!tiles.length) return;
+  const water = dhWaterMesh();
+  if (!water?.quads) return;
   const resolved = gbufferPrograms.has('dh_water') ? 'dh_water' : 'dh_terrain',
     program = gbufferPrograms.get(resolved),
     targets = activePassTargets[resolved] || [0];
@@ -781,10 +904,8 @@ function renderDistantWater(eye, now) {
   applyPackBlend(resolved, targets);
   gl.useProgram(program);
   setUniforms(program, cameraViewMatrix, dh.projection, eye, now);
-  for (const tile of tiles) {
-    gl.bindVertexArray(tile.vao);
-    gl.drawElements(gl.TRIANGLES, tile.waterQuads * 6, gl.UNSIGNED_INT, tile.opaqueQuads * 24);
-  }
+  gl.bindVertexArray(water.vao);
+  gl.drawElements(gl.TRIANGLES, water.quads * 6, gl.UNSIGNED_INT, 0);
   gl.disable(gl.BLEND);
   copyDepthSnapshots(framebuffer, depthCopyFramebuffer, [dh.depthTextures[0]], width, height);
   for (const target of targets) riverCopy(riverScratch[target], colortexCurrent[target]);

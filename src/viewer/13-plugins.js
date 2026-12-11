@@ -9,14 +9,17 @@ const syncDistantHorizons = () => {
   if (!control) return;
   dhToggle.checked = control.enabled && control.supported;
   dhToggle.disabled = dhBusy || !control.supported || !!gbufferd.busy;
-  const progress = control.progress;
-  dhNote.textContent = dhBusy
-    ? 'Recompiling the shaderpack'
-    : !control.supported
-      ? 'This shaderpack has no Distant Horizons support'
-      : control.enabled && progress.total && progress.ready < progress.total
-        ? 'Generating terrain, ' + progress.ready + ' of ' + progress.total + ' tiles'
-        : 'Level of detail terrain out to ' + control.chunks + ' chunks';
+  dhNote.textContent = control.supported
+    ? 'Level of detail terrain out to ' + control.chunks + ' chunks'
+    : 'This shaderpack has no Distant Horizons support';
+};
+const syncDistantHorizonsLoading = () => {
+  const control = engine()?.distantHorizons,
+    progress = control?.progress;
+  document.documentElement.classList.toggle(
+    'cx-dh-loading',
+    !!(control?.enabled && progress?.total && progress.ready < progress.total),
+  );
 };
 dhToggle.addEventListener('change', async () => {
   const control = engine()?.distantHorizons;
@@ -37,6 +40,7 @@ dhToggle.addEventListener('change', async () => {
 document.addEventListener('gbufferd-distantHorizons', syncDistantHorizons);
 document.addEventListener('gbufferd-pack', syncDistantHorizons);
 setInterval(() => {
+  syncDistantHorizonsLoading();
   if (!pluginCard.hidden) syncDistantHorizons();
-}, 500);
+}, 250);
 syncDistantHorizons();
