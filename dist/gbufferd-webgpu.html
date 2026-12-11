@@ -27577,7 +27577,7 @@ const DH_CHUNKS = 1024,
   DH_SIDE = DH_TILE + 2,
   DH_SAMPLES = DH_SIDE * DH_SIDE,
   DH_BATCH = 64,
-  DH_SPLIT = [0, 4, 3.5, 3, 2.5, 2],
+  DH_SPLIT = [0, 6, 5, 4, 2.5, 2, 2, 2],
   DH_MAX_QUADS = 16384,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12 };
@@ -27592,6 +27592,8 @@ const dh = {
   gpu: null,
   inFlight: false,
   meshQueue: [],
+  uploadQueue: [],
+  jobs: new Map(),
   depth: null,
   depthTextures: [],
   depthSize: '',
@@ -27669,7 +27671,7 @@ function dhUpdateProjection() {
 // quadtree around the camera, a tile splits while the camera is closer than DH_SPLIT tile sizes
 function dhSelectTiles(cx, cz) {
   const out = [],
-    inner = RENDER_DISTANCE * 0.35;
+    inner = RENDER_DISTANCE * 0.5;
   let rootLevel = 0;
   while (DH_TILE << rootLevel < DH_DISTANCE) rootLevel++;
   const rootSize = DH_TILE << rootLevel;
@@ -27922,13 +27924,13 @@ function dhMeshTile(tile, data, offset) {
   const topColor = value => {
     const surface = DH_SURFACES[(value >> 11) & 7] || 'stone';
     if (surface !== 'grass') return [colors[surface], DH_MATERIAL[surface]];
-    const forest = ((value >>> 16) & 255) / 255,
+    const forest = (((value >>> 20) & 15) + 0.5) / 16,
       mixAmount = forest * 0.5;
     return [colors.grass.map((v, i) => v + (colors.leaves[i] - v) * mixAmount), DH_MATERIAL.grass];
   };
   const packedTop = new Map();
   const topPacked = value => {
-    const key = value & 0xff7800;
+    const key = value & 0xf03800;
     let entry = packedTop.get(key);
     if (!entry) {
       const [color, material] = topColor(value);
@@ -27965,29 +27967,46 @@ function dhMeshTile(tile, data, offset) {
       else quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, DH_NORMALS.south, packed, material);
     }
   };
+  // top faces: runs along x, runs with the same span and key in the next row grow into one rectangle
+  const topKey = v => (v & 0x3fff) | ((v >>> 20) << 14);
+  let open = new Map();
+  const emitTop = rect => {
+    const y = heightOf(rect.value) + 1,
+      [color, material] = topPacked(rect.value);
+    quad(
+      tile.x0 + rect.start * s, y, tile.z0 + rect.z0 * s,
+      tile.x0 + rect.start * s, y, tile.z0 + rect.z1 * s,
+      tile.x0 + rect.end * s, y, tile.z0 + rect.z1 * s,
+      tile.x0 + rect.end * s, y, tile.z0 + rect.z0 * s,
+      DH_NORMALS.up, color, material,
+    );
+  };
   for (let j = 0; j < DH_TILE; j++) {
-    const z0 = tile.z0 + j * s,
-      z1 = z0 + s;
+    const next = new Map();
     let run = -1;
     for (let i = 0; i <= DH_TILE; i++) {
-      const value = i < DH_TILE ? at(i, j) : -1;
-      if (run >= 0 && (i === DH_TILE || (value & 0xfff87ff) !== (at(run, j) & 0xfff87ff))) {
-        const first = at(run, j),
-          y = heightOf(first) + 1,
-          [color, material] = topPacked(first),
-          x0 = tile.x0 + run * s,
-          x1 = tile.x0 + i * s;
-        quad(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0, DH_NORMALS.up, color, material);
+      if (run >= 0 && (i === DH_TILE || topKey(at(i, j)) !== topKey(at(run, j)))) {
+        const value = at(run, j),
+          id = run + ',' + i + ',' + topKey(value),
+          rect = open.get(id);
+        if (rect) {
+          rect.z1 = j + 1;
+          open.delete(id);
+          next.set(id, rect);
+        } else next.set(id, { start: run, end: i, z0: j, z1: j + 1, value });
         run = -1;
       }
       if (i < DH_TILE && run < 0) run = i;
     }
+    for (const rect of open.values()) emitTop(rect);
+    open = next;
     for (let i = 0; i < DH_TILE; i++) {
       const top = heightOf(at(i, j)) + 1;
       minY = Math.min(minY, top - 2 * s);
       maxY = Math.max(maxY, top);
     }
   }
+  for (const rect of open.values()) emitTop(rect);
   // walls of neighbouring cells with the same top, bottom and surface become one long wall
   for (let side = 0; side < 4; side++) {
     const alongX = side >= 2,
@@ -28053,6 +28072,78 @@ function dhMeshTile(tile, data, offset) {
   return { bytes: new Uint8Array(words.slice(0, quads * 4 * DH_VERTEX_BYTES)), opaqueQuads, waterQuads: quads - opaqueQuads, minY, maxY };
 }
 
+// meshing runs in a few workers built from the same functions, the main thread only uploads
+function dhWorkerSource() {
+  return [
+    `const DH_TILE = ${DH_TILE}, DH_SIDE = ${DH_SIDE}, DH_MAX_QUADS = ${DH_MAX_QUADS}, DH_VERTEX_BYTES = ${DH_VERTEX_BYTES}, RIVER_LEVEL = ${RIVER_LEVEL};`,
+    `const DH_MATERIAL = ${JSON.stringify(DH_MATERIAL)}, DH_SURFACES = ${JSON.stringify(DH_SURFACES)};`,
+    `const dhPackColor = ${dhPackColor};`,
+    `const DH_NORMALS = ${JSON.stringify(DH_NORMALS)};`,
+    'const dh = {};',
+    'let workerColors = null;',
+    'const dhBlockColors = () => workerColors;',
+    String(dhMeshTile),
+    `onmessage = ({ data: job }) => {
+  if (job.colors) workerColors = job.colors;
+  const mesh = dhMeshTile(job.tile, job.data, 0);
+  postMessage({ id: job.id, buffer: mesh.bytes.buffer, opaqueQuads: mesh.opaqueQuads, waterQuads: mesh.waterQuads, minY: mesh.minY, maxY: mesh.maxY }, [mesh.bytes.buffer]);
+};`,
+  ].join('\n');
+}
+function dhWorkers() {
+  if (dh.workers !== undefined) return dh.workers;
+  dh.workers = null;
+  try {
+    const url = URL.createObjectURL(new Blob([dhWorkerSource()], { type: 'text/javascript' })),
+      count = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 2));
+    dh.workers = Array.from({ length: count }, () => {
+      const worker = new Worker(url);
+      const entry = { worker, busy: 0, colors: null };
+      worker.onmessage = ({ data }) => {
+        entry.busy--;
+        const job = dh.jobs.get(data.id);
+        dh.jobs.delete(data.id);
+        if (!job || job.generation !== dh.generation) return;
+        const { buffer, opaqueQuads, waterQuads, minY, maxY } = data;
+        dh.uploadQueue.push({ tile: job.tile, mesh: { bytes: new Uint8Array(buffer), opaqueQuads, waterQuads, minY, maxY } });
+      };
+      worker.onerror = error => {
+        console.warn('Distant Horizons mesh worker failed', error.message);
+        for (const entry of dh.workers || []) entry.worker.terminate();
+        dh.workers = null;
+        for (const job of dh.jobs.values()) if (job.tile.state === 'generating') job.tile.state = 'queued';
+        dh.queue.unshift(...[...dh.jobs.values()].map(job => job.tile).filter(tile => tile.state === 'queued'));
+        dh.jobs.clear();
+      };
+      return entry;
+    });
+  } catch (error) {
+    dh.workers = null;
+  }
+  return dh.workers;
+}
+function dhSendToWorkers() {
+  const workers = dhWorkers();
+  if (!workers) return false;
+  const colors = dhBlockColors();
+  while (dh.meshQueue.length) {
+    const target = workers.reduce((a, b) => (b.busy < a.busy ? b : a));
+    if (target.busy >= 3) break;
+    const { tile, data, offset } = dh.meshQueue.shift();
+    if (dh.tiles.get(tile.key) !== tile || tile.state !== 'generating') continue;
+    const id = (dh.jobId = (dh.jobId || 0) + 1),
+      slice = data.slice(offset, offset + DH_SAMPLES);
+    dh.jobs.set(id, { tile, generation: dh.generation });
+    target.busy++;
+    target.worker.postMessage(
+      { id, tile: { x0: tile.x0, z0: tile.z0, size: tile.size }, data: slice, colors: target.colors === colors ? null : colors },
+      [slice.buffer],
+    );
+    target.colors = colors;
+  }
+  return true;
+}
+
 function dhSharedBuffers() {
   if (dh.indexBuffer) return;
   const indices = new Uint32Array(DH_MAX_QUADS * 6);
@@ -28098,13 +28189,15 @@ function dhClear() {
   dh.retiring.clear();
   dh.queue = [];
   dh.meshQueue = [];
+  dh.uploadQueue = [];
+  dh.jobs = new Map();
   dh.wanted = [];
   dh.centerX = dh.centerZ = NaN;
   dh.colors = null;
   dh.stats = { ready: 0, total: 0 };
 }
 
-function dhUpdate(budgetMs = dh.meshQueue.length > 16 ? 10 : 4) {
+function dhUpdate(budgetMs = 6) {
   if (!dhActive()) {
     if (dh.tiles.size || dh.retiring.size) dhClear();
     return;
@@ -28126,12 +28219,17 @@ function dhUpdate(budgetMs = dh.meshQueue.length > 16 ? 10 : 4) {
     dh.wanted = [...next.values()];
   }
   const deadline = performance.now() + budgetMs;
-  while (dh.meshQueue.length && performance.now() < deadline) {
-    const { tile, data, offset } = dh.meshQueue.shift();
-    if (dh.tiles.get(tile.key) !== tile || tile.state !== 'generating') continue;
-    dhUpload(tile, dhMeshTile(tile, data, offset));
+  if (!dhSendToWorkers())
+    while (dh.meshQueue.length && performance.now() < deadline) {
+      const { tile, data, offset } = dh.meshQueue.shift();
+      if (dh.tiles.get(tile.key) !== tile || tile.state !== 'generating') continue;
+      dhUpload(tile, dhMeshTile(tile, data, offset));
+    }
+  while (dh.uploadQueue.length && performance.now() < deadline) {
+    const { tile, mesh } = dh.uploadQueue.shift();
+    if (dh.tiles.get(tile.key) === tile && tile.state === 'generating') dhUpload(tile, mesh);
   }
-  if (!dh.inFlight && dh.queue.length) {
+  if (!dh.inFlight && dh.queue.length && dh.meshQueue.length < DH_BATCH) {
     const batch = dh.queue.splice(0, DH_BATCH);
     for (const tile of batch) tile.state = 'generating';
     dhGenerate(batch);
@@ -28154,6 +28252,16 @@ function dhUpdate(budgetMs = dh.meshQueue.length > 16 ? 10 : 4) {
   }
 }
 
+// a tile is left out once real chunks are meshed over all of it, until then it fills the gap
+function dhCoveredByChunks(tile) {
+  if (tile.distance > RENDER_DISTANCE) return false;
+  const x0 = Math.floor(tile.x0 / CHUNK_SIZE),
+    z0 = Math.floor(tile.z0 / CHUNK_SIZE),
+    x1 = Math.ceil((tile.x0 + tile.size) / CHUNK_SIZE),
+    z1 = Math.ceil((tile.z0 + tile.size) / CHUNK_SIZE);
+  for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) if (!worldChunks.has(x + ',' + z)) return false;
+  return true;
+}
 function dhVisibleTiles() {
   const list = [];
   const visible = tile =>
@@ -28165,7 +28273,12 @@ function dhVisibleTiles() {
           p[3] <
         0,
     );
-  for (const tile of dh.wanted) if (tile.state === 'ready' && visible(tile)) list.push(tile);
+  const stamp = worldChunks.size + ',' + meshedChunkX + ',' + meshedChunkZ;
+  if (dh.coverStamp !== stamp) {
+    dh.coverStamp = stamp;
+    for (const tile of dh.wanted) tile.covered = dhCoveredByChunks(tile);
+  }
+  for (const tile of dh.wanted) if (tile.state === 'ready' && !tile.covered && visible(tile)) list.push(tile);
   for (const tile of dh.retiring) if (tile.vao && visible(tile)) list.push(tile);
   return list;
 }
