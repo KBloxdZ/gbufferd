@@ -616,5 +616,24 @@ function wgpuRewriteWgsl(code) {
   if (/\bfn wgpuSg_/.test(code)) code = wgpuRealSubgroupsWgsl(code);
   if (/\bWgpuSharedSpill\b/.test(code))
     code = code.replace(/\bworkgroupBarrier\s*\(\s*\)/g, 'storageBarrier(); workgroupBarrier()');
+  if (/^var<private> \w+: array</m.test(code)) code = wgpuConstPrivateArrays(code);
+  return code;
+}
+// a glsl const array that gets indexed at runtime comes out of spirv as a private array filled at the start of
+// main, in evry invocation. 67 million times 20 vec3 for complementarys colored light floodfill, that was most of
+// its 70 ms. an array that only ever gets that one literal value can just be a module const
+function wgpuConstPrivateArrays(code) {
+  for (const match of [...code.matchAll(/^var<private> (\w+): (array<[^;]+>);$/gm)]) {
+    const name = match[1];
+    const writes = [...code.matchAll(new RegExp('^[ \\t]*' + name + ' = (array<[^;]*);[ \\t]*$', 'gm'))];
+    if (writes.length !== 1) continue;
+    const value = writes[0][1];
+    if (!/^[\w<>,.\s()+-]*$/.test(value) || /\b(?!array\b|vec[234]\b|mat[234]x[234]\b|f32\b|i32\b|u32\b|bool\b|true\b|false\b)[A-Za-z_]\w*(?=\s*[^\w(<])/.test(value.replace(/\b\d[\w.]*/g, '0')))
+      continue;
+    const elementWrite = new RegExp('\\b' + name + '\\s*\\[[^\\]]*\\](?:\\.\\w+|\\[[^\\]]*\\])*\\s*=(?!=)'),
+      pointer = new RegExp('&\\s*\\(?\\s*' + name + '\\b');
+    if (elementWrite.test(code) || pointer.test(code)) continue;
+    code = code.replace(match[0], 'const ' + name + ' = ' + value + ';').replace(writes[0][0], '');
+  }
   return code;
 }
