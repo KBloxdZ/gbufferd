@@ -165,6 +165,8 @@ function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
   for (const position of blocks.keys()) if (removedBlocks.has(position)) blocks.delete(position);
   return blocks;
 }
+const AO_LEVELS = [1, 0.8, 0.6, 0.4];
+const FACE_SLOTS = { top: 0, bottom: 1, north: 2, south: 3, west: 4, east: 5 };
 const worldHeightCache = new Map(),
   worldColumnCache = new Map();
 function createChunkMesh(chunkX, chunkZ) {
@@ -197,12 +199,38 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
   const heights = worldHeightCache,
     columns = worldColumnCache,
     lighting = new Map();
+  // string keys were most of the meshing time, everything near this chunk gets a number key instead
+  const localKey = (x, y, z) => {
+    const lx = x - minX + 16,
+      lz = z - minZ + 16;
+    return lx >= 0 && lx < 48 && lz >= 0 && lz < 48 && y >= -512 && y < 512
+      ? (lx * 48 + lz) * 1024 + y + 512
+      : key(x, y, z);
+  };
+  const localColumn = (x, z) => {
+    const lx = x - minX + 16,
+      lz = z - minZ + 16;
+    return lx >= 0 && lx < 48 && lz >= 0 && lz < 48 ? lx * 48 + lz : -1;
+  };
+  const localHeights = new Float64Array(48 * 48).fill(NaN),
+    localColumns = new Array(48 * 48);
   const heightAt = (x, z) => {
+    const slot = localColumn(x, z);
+    if (slot >= 0 && localHeights[slot] === localHeights[slot]) return localHeights[slot];
     const k = x + ',' + z;
-    if (!heights.has(k)) heights.set(k, terrainHeight(x, z));
-    return heights.get(k);
+    let height = heights.get(k);
+    if (height === undefined) heights.set(k, (height = terrainHeight(x, z)));
+    if (slot >= 0) localHeights[slot] = height;
+    return height;
   };
   const columnAt = (x, z) => {
+    const slot = localColumn(x, z);
+    if (slot >= 0 && localColumns[slot]) return localColumns[slot];
+    const column = globalColumnAt(x, z);
+    if (slot >= 0) localColumns[slot] = column;
+    return column;
+  };
+  const globalColumnAt = (x, z) => {
     const k = x + ',' + z;
     if (!columns.has(k)) {
       const height = heightAt(x, z),
@@ -218,7 +246,34 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     }
     return columns.get(k);
   };
-  const treeBlocks = buildTreeBlocks(chunkX, chunkZ, 1, columnAt);
+  const treeBlocks = buildTreeBlocks(chunkX, chunkZ, 1, columnAt),
+    treeColumns = new Map(),
+    nearBlockLight = blockLightNearChunk(chunkX, chunkZ),
+    nearSkyEdit = skyRegionNearChunk(chunkX, chunkZ);
+  const treeLocal = new Map(),
+    placedLocal = new Map(),
+    removedLocal = new Set();
+  const parseKey = position => position.split(',').map(Number);
+  for (let cz = chunkZ - 1; cz <= chunkZ + 1; cz++)
+    for (let cx = chunkX - 1; cx <= chunkX + 1; cx++) {
+      for (const position of placedByChunk.get(cx + ',' + cz) || []) {
+        const type = placedBlocks.get(position);
+        if (type) placedLocal.set(localKey(...parseKey(position)), type);
+      }
+      for (const position of removedByChunk.get(cx + ',' + cz) || [])
+        if (removedBlocks.has(position)) removedLocal.add(localKey(...parseKey(position)));
+    }
+  const endFrames = window.wgpuEndFrames?.size ? window.wgpuEndFrames : null;
+  for (const [position, type] of treeBlocks) {
+    treeLocal.set(localKey(...parseKey(position)), type);
+    const first = position.indexOf(','),
+      last = position.lastIndexOf(','),
+      column = position.slice(0, first) + position.slice(last),
+      list = treeColumns.get(column);
+    const entry = [+position.slice(first + 1, last), type.endsWith('_leaves') ? 1 : 2];
+    if (list) list.push(entry);
+    else treeColumns.set(column, [entry]);
+  }
   yield;
   const atlas = (name, u, v) => {
     const [column, row] = ATLAS_SLOTS[name];
@@ -274,10 +329,10 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
   };
   const blockTypes = new Map();
   const blockTypeAt = (x, y, z) => {
-    const k = key(x, y, z);
+    const k = localKey(x, y, z);
     let type = blockTypes.get(k);
     if (type === undefined) {
-      type = placedBlocks.get(k) || (removedBlocks.has(k) ? null : treeBlocks.get(k) || terrainType(x, y, z));
+      type = placedLocal.get(k) || (removedLocal.has(k) ? null : treeLocal.get(k) || terrainType(x, y, z));
       blockTypes.set(k, type);
     }
     return type;
@@ -298,27 +353,27 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
         if (first < 0) first = axis;
         else second = axis;
       }
-    const step = (axis, base) => (p[axis] < base + 0.5 ? -1 : 1);
-    const a0 = [0, 0, 0],
-      b0 = [0, 0, 0];
-    a0[first] = step(first, [x, y, z][first]);
-    b0[second] = step(second, [x, y, z][second]);
-    const occupied = (dx, dy, dz) => isAoOccluder(ox + dx, oy + dy, oz + dz);
-    const offsets = [a0, b0];
-    const sideA = occupied(a0[0], a0[1], a0[2]),
-      sideB = occupied(b0[0], b0[1], b0[2]);
+    const along = axis => (p[axis] < (axis === 0 ? x : axis === 1 ? y : z) + 0.5 ? -1 : 1);
+    const a = along(first),
+      b = second < 0 ? 0 : along(second);
+    const ax = first === 0 ? a : 0,
+      ay = first === 1 ? a : 0,
+      az = first === 2 ? a : 0,
+      bx = second === 0 ? b : 0,
+      by = second === 1 ? b : 0,
+      bz = second === 2 ? b : 0;
+    const sideA = isAoOccluder(ox + ax, oy + ay, oz + az),
+      sideB = isAoOccluder(ox + bx, oy + by, oz + bz);
     if (sideA && sideB) return 0.4;
-    const corner = occupied(a0[0] + b0[0], a0[1] + b0[1], a0[2] + b0[2]);
-    return [1, 0.8, 0.6, 0.4][Number(sideA) + Number(sideB) + Number(corner)];
+    const corner = isAoOccluder(ox + ax + bx, oy + ay + by, oz + az + bz);
+    return AO_LEVELS[Number(sideA) + Number(sideB) + Number(corner)];
   };
   const skylight = (x, y, z) => {
-    const k = key(x, y, z);
+    const k = localKey(x, y, z);
     if (lighting.has(k)) return lighting.get(k);
     let level = 15;
-    for (let dy = 0; dy <= 12; dy++) {
-      const type = treeBlocks.get(key(x, y + dy, z));
-      if (type) level -= isLeaf(type) ? 1 : 2;
-    }
+    const trees = treeColumns.get(x + ',' + z);
+    if (trees) for (const [treeY, weight] of trees) if (treeY >= y && treeY <= y + 12) level -= weight;
     level = Math.max(9, level);
     if (columnAt(x, z).water && y <= RIVER_LEVEL) level = Math.max(0, Math.min(level, 15 - (RIVER_LEVEL - y)));
     const value = level * 16 + 8;
@@ -327,7 +382,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
   };
   const smoothBlockLight = (p, n, material, center) => {
     if (isEmissiveMaterial(material)) return 248;
-    if (!engineBlockLight) return 8;
+    if (!engineBlockLight || !nearBlockLight) return 8;
     const axis = n.findIndex(value => Math.abs(value) > 0.99);
     if (axis < 0) {
       const base = p.map(value => Math.floor(value - 0.5)),
@@ -357,28 +412,48 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     const fill = Math.max(...levels);
     return 8 + 4 * levels.reduce((sum, level) => sum + (level || fill), 0);
   };
+  const localSkyLightAt = (x, y, z) => {
+    const k = localKey(x, y, z),
+      column = columnAt(x, z);
+    if (
+      endFrames?.has(key(x, y, z)) ||
+      placedLocal.has(k) ||
+      (!removedLocal.has(k) && (y <= column.height || treeLocal.has(k)))
+    )
+      return null;
+    return Math.min(column.water && y <= RIVER_LEVEL ? Math.max(0, 15 - (RIVER_LEVEL - y)) : 15, y > column.height ? 15 : 0);
+  };
   const smoothSkyLight = (p, n, fallback, center) => {
     if (!skyRegion.size) return fallback;
-    const axis = n.findIndex(value => Math.abs(value) > 0.99);
+    const lookup = nearSkyEdit ? skyLightAt : localSkyLightAt;
+    const axis = Math.abs(n[0]) > 0.99 ? 0 : Math.abs(n[1]) > 0.99 ? 1 : Math.abs(n[2]) > 0.99 ? 2 : -1;
     if (axis < 0) {
-      const level = skyLightAt(...p.map(Math.floor));
+      const level = lookup(Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2]));
       return level === null ? fallback : Math.min(fallback, 8 + 16 * level);
     }
-    const cell = p.map(Math.floor);
+    const t0 = axis === 0 ? 1 : 0,
+      t1 = axis === 2 ? 1 : 2;
+    const cell = [Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2])];
     cell[axis] = Math.floor(p[axis] + n[axis] * 0.01);
-    const tangent = [0, 1, 2].filter(i => i !== axis);
-    const levels = [];
+    const keep0 = Math.abs(p[t0] - Math.round(p[t0])) > 0.001,
+      keep1 = Math.abs(p[t1] - Math.round(p[t1])) > 0.001;
+    let l00 = 0,
+      l01 = 0,
+      l10 = 0,
+      l11 = 0;
     for (let a = 0; a < 2; a++)
       for (let b = 0; b < 2; b++) {
-        const sample = [...cell];
-        sample[tangent[0]] -= a;
-        sample[tangent[1]] -= b;
-        if (Math.abs(p[tangent[0]] - Math.round(p[tangent[0]])) > 0.001) sample[tangent[0]] = cell[tangent[0]];
-        if (Math.abs(p[tangent[1]] - Math.round(p[tangent[1]])) > 0.001) sample[tangent[1]] = cell[tangent[1]];
-        levels.push(skyLightAt(...sample) ?? 0);
+        const sample0 = keep0 ? cell[t0] : cell[t0] - a,
+          sample1 = keep1 ? cell[t1] : cell[t1] - b;
+        const sx = axis === 0 ? cell[0] : t0 === 0 ? sample0 : sample1,
+          sy = axis === 1 ? cell[1] : t0 === 1 ? sample0 : sample1,
+          sz = axis === 2 ? cell[2] : sample1;
+        const level = lookup(sx, sy, sz) ?? 0;
+        if (a) b ? (l11 = level) : (l10 = level);
+        else b ? (l01 = level) : (l00 = level);
       }
-    const fill = Math.max(...levels);
-    const level = levels.reduce((sum, value) => sum + (value || fill), 0) / levels.length;
+    const fill = Math.max(l00, l01, l10, l11);
+    const level = ((l00 || fill) + (l01 || fill) + (l10 || fill) + (l11 || fill)) / 4;
     return Math.min(fallback, 8 + 16 * level);
   };
   let vertexRenderType = -1;
@@ -442,15 +517,20 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
       axis < 0
         ? () => skylight(...block)
         : p => {
-            const cell = p.map(Math.floor);
+            const cell = [Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2])];
             cell[axis] = Math.floor(p[axis] + n[axis] * 0.01);
+            const t0 = tangentAxes[0],
+              t1 = tangentAxes[1];
             let sum = 0;
             for (let first = 0; first < 2; first++)
               for (let second = 0; second < 2; second++) {
-                const sample = [...cell];
-                sample[tangentAxes[0]] -= first;
-                sample[tangentAxes[1]] -= second;
-                sum += skylight(sample[0], sample[1], sample[2]);
+                const c0 = cell[t0] - first,
+                  c1 = cell[t1] - second;
+                sum += skylight(
+                  t0 === 0 ? c0 : cell[0],
+                  t0 === 1 ? c0 : t1 === 1 ? c1 : cell[1],
+                  t1 === 2 ? c1 : cell[2],
+                );
               }
             return sum / 4;
           };
@@ -480,11 +560,11 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     }
   };
   const emitFace = (x, y, z, type, face, n) => {
-    const blockKey = key(x, y, z),
-      faceKey = blockKey + ':' + face,
-      placed = placedBlocks.get(blockKey);
+    const blockKey = localKey(x, y, z),
+      faceKey = typeof blockKey === 'number' ? blockKey * 8 + FACE_SLOTS[face] : blockKey + ':' + face,
+      placed = placedLocal.get(blockKey);
     type = placed || type;
-    if (!type || (removedBlocks.has(blockKey) && !placed) || emittedFaces.has(faceKey)) return;
+    if (!type || (removedLocal.has(blockKey) && !placed) || emittedFaces.has(faceKey)) return;
     emittedFaces.add(faceKey);
     const x1 = x + 1,
       y1 = y + 1,
@@ -566,14 +646,14 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
       if (col.surface === 'void') continue;
       minY = Math.min(minY, height);
       maxY = Math.max(maxY, height + 2);
-      if (!treeBlocks.has(key(x, height + 1, z))) emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
+      if (!treeLocal.has(localKey(x, height + 1, z))) emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
       for (const [face, dx, dy, dz] of sides) {
         const neighborHeight = heightAt(x + dx, z + dz);
         minY = Math.min(minY, neighborHeight);
         for (let y = neighborHeight + 1; y <= height; y++)
-          if (!treeBlocks.has(key(x + dx, y, z + dz))) emitFace(x, y, z, terrainType(x, y, z), face, [dx, dy, dz]);
+          if (!treeLocal.has(localKey(x + dx, y, z + dz))) emitFace(x, y, z, terrainType(x, y, z), face, [dx, dy, dz]);
       }
-      if (col.surface !== 'grass' || col.scene || treeBlocks.has(key(x, height + 1, z))) continue;
+      if (col.surface !== 'grass' || col.scene || treeLocal.has(localKey(x, height + 1, z))) continue;
       const coverage = 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392)),
         chance = hashNoise(x, z, 0x958c);
       if (chance > coverage) continue;
@@ -583,7 +663,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
         const flowers = ['poppy', 'dandelion', 'oxeye_daisy', 'cornflower'];
         const flower = flowers[Math.floor(hashNoise(x, z, 0x715a) * flowers.length)];
         plant(x, y, z, flower, packBlockId(flower, 10005), white);
-      } else if (kind < 0.19 && !treeBlocks.has(key(x, y + 1, z))) {
+      } else if (kind < 0.19 && !treeLocal.has(localKey(x, y + 1, z))) {
         plant(x, y, z, 'tall_grass_bottom', packBlockId('tall_grass_bottom', 10005), grassTint);
         plant(x, y + 1, z, 'tall_grass_top', packBlockId('tall_grass_top', 10021), grassTint);
       } else {

@@ -169,6 +169,41 @@ let flying = false,
   miningHeld = false,
   nextMineTime = 0;
 const voxelKey = (x, y, z) => `${x},${y},${z}`;
+// most chunks have no block light and no edited sky near them, meshing can skip the per vertex lookups there
+let lightChunkSource = null,
+  lightChunks = null,
+  skyChunkSource = null,
+  skyChunks = null;
+function blockLightNearChunk(chunkX, chunkZ) {
+  if (lightChunkSource !== blockLightLevels) {
+    lightChunkSource = blockLightLevels;
+    lightChunks = new Set();
+    for (const [key, level] of blockLightLevels) {
+      if (!level) continue;
+      const x = Math.floor(+key.slice(0, key.indexOf(',')) / CHUNK_SIZE),
+        z = Math.floor(+key.slice(key.lastIndexOf(',') + 1) / CHUNK_SIZE);
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) lightChunks.add(x + dx + ',' + (z + dz));
+    }
+  }
+  return lightChunks.has(chunkX + ',' + chunkZ);
+}
+function skyRegionNearChunk(chunkX, chunkZ) {
+  if (!skyRegion.size) return false;
+  if (skyChunkSource !== skyRegion) {
+    skyChunkSource = skyRegion;
+    skyChunks = new Set();
+    for (const cell of skyRegion) {
+      const parts = cell.split(',');
+      skyChunks.add(parts[0] + ',' + parts[2]);
+    }
+  }
+  const x0 = Math.floor((chunkX * CHUNK_SIZE - 2) / SKY_CELL),
+    x1 = Math.floor((chunkX * CHUNK_SIZE + CHUNK_SIZE + 1) / SKY_CELL),
+    z0 = Math.floor((chunkZ * CHUNK_SIZE - 2) / SKY_CELL),
+    z1 = Math.floor((chunkZ * CHUNK_SIZE + CHUNK_SIZE + 1) / SKY_CELL);
+  for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (skyChunks.has(x + ',' + z)) return true;
+  return false;
+}
 const DEBUG_VIEWS = [
   ['aus (normal)', 0, 0],
   ['Lichtvolumen (Floodfill RGB)', 0, 40000],
