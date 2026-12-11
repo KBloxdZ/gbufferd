@@ -1132,6 +1132,10 @@ class IrisWebGPU {
     this.vao.layoutCache = null;
     this.vao.attributes.set(location, { buffer: this.arrayBuffer, size, type, normalized, stride, offset });
   }
+  vertexAttribLayout(location, buffer, format, stride, offset) {
+    this.vao.layoutCache = null;
+    this.vao.attributes.set(location, { buffer, size: 4, type: this.FLOAT, normalized: false, stride, offset, format });
+  }
   enableVertexAttribArray() {}
   deleteVertexArray(vao) {
     if (vao?.writeCache) for (const entry of vao.writeCache.values()) this.retire(entry.params);
@@ -1784,12 +1788,12 @@ class IrisWebGPU {
         : /^(?:ivec|int)/.test(input.type)
           ? 'sint32'
           : 'float32';
-      const format = prefix + (components > 1 ? 'x' + components : '');
+      const format = attribute?.format || prefix + (components > 1 ? 'x' + components : '');
       const key = attribute ? attribute.buffer.id + ':' + attribute.stride : 'default:' + prefix;
       if (!groups.has(key)) {
         groups.set(key, layouts.length);
         layouts.push({
-          arrayStride: attribute?.stride || 16,
+          arrayStride: attribute ? (attribute.format ? attribute.stride : attribute.stride || 16) : 16,
           stepMode: attribute ? 'vertex' : 'instance',
           attributes: [],
         });

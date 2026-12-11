@@ -72,6 +72,16 @@
   >
     {{icon:pipeline}}<span>Pipeline info</span>
   </button>
+  <button
+    type="button"
+    class="cx-btn"
+    data-act="plugins"
+    title="Plugins"
+    aria-pressed="false"
+    aria-controls="cx-plugins"
+  >
+    {{icon:plugins}}<span>Plugins</span>
+  </button>
   <details class="cx-more">
     <summary title="More" aria-label="More">{{icon:more}}<span>More</span></summary>
     <div class="cx-menu">
@@ -173,6 +183,19 @@
         </button>
       </div>
     </div>
+  </div>
+</section>
+<section id="cx-plugins" class="cx-plugins cx-pop" hidden aria-label="Plugins">
+  <header>
+    <h2>Plugins</h2>
+    <button class="cx-close" type="button" data-act="plugins" aria-label="Close plugins">{{icon:close}}</button>
+  </header>
+  <div class="cx-plugin-list">
+    <label class="cx-plugin" data-plugin="dh">
+      <span class="cx-plugin-text"
+        ><b>Distant Horizons</b><small data-dh-note>Level of detail terrain out to 1024 chunks</small></span
+      ><input type="checkbox" role="switch" data-dh-toggle aria-label="Distant Horizons" />
+    </label>
   </div>
 </section>
 <aside id="cx-passes" class="cx-drawer cx-pop" hidden aria-label="Pipeline info">

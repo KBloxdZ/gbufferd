@@ -193,6 +193,14 @@ GB.status = { type: 'starting', message: '', kind: '' };
 GB.programs = { summary: '', list: [] };
 GB.packLabel = '';
 GB.busy = false;
+let dhEnabled = (() => {
+    try {
+      return localStorage.getItem('gbufferd.distantHorizons') === '1';
+    } catch {
+      return false;
+    }
+  })(),
+  dhSupported = false;
 const announce = (name, detail) => document.dispatchEvent(new CustomEvent('gbufferd-' + name, { detail }));
 
 let gl, fallbackProgram, activeProgram, presentProgram, skyVao, skyIndexCount, screenVao, screenIndexCount;
@@ -743,6 +751,9 @@ GB.engine = {
   },
   get setWeather() {
     return setWeather;
+  },
+  get distantHorizons() {
+    return distantHorizonsControl;
   },
   get weather() {
     const w = window.wgpuWeather;

@@ -88,7 +88,7 @@ async function loadPackZipData(data, label, requestedSettings) {
         await applyNetherFolder(irisShaderpackZip(data instanceof JSZip ? data : await JSZip.loadAsync(data))),
       ),
     ),
-    programFiles = discoverShaderPrograms(Object.keys(zip.files));
+    programFiles = discoverShaderPrograms(dhNoticePack(Object.keys(zip.files)));
   for (const path of Object.keys(zip.files))
     if (
       /^shaders\/(?:world[^/]*\/)?(?:composite|deferred|prepare|begin|shadowcomp|final)\d*(?:_[a-z])?\.fsh$/.test(

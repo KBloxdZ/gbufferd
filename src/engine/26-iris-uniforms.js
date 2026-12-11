@@ -496,6 +496,7 @@ function irisUniformState(eye, now) {
     dhProjection: identityMatrix,
     dhProjectionInverse: identityMatrix,
     dhPreviousProjection: identityMatrix,
+    ...dhUniformValues(),
     currentColorSpace: 0,
     anisotropicFiltering: 0,
     textureFilteringMode: 0,
@@ -687,6 +688,7 @@ function setUniforms(
   u1i(program, 'heldBlockLightValue', heldBlockLight());
   u1i(program, 'heldBlockLightValue2', 0);
   u1i(program, 'dhRenderDistance', RENDER_DISTANCE);
+  dhSetUniforms(program);
   u1f(program, 'sunAngle', SUN_ANGLE);
   u1f(program, 'screenBrightness', 0.5);
   u1f(program, 'eyeBrightnessM', 1);

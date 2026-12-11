@@ -116,7 +116,7 @@ function bindSamplers(program) {
       texture = sceneDepthTextures[2] || emptyDepthTexture;
       sampler = shadowRawSampler;
     } else if (name.startsWith('dhDepthTex')) {
-      texture = emptyDepthTexture;
+      texture = dhDepthTexture(name) || emptyDepthTexture;
       sampler = shadowRawSampler;
     } else if (/^shadowcolor\d*$/.test(name))
       texture = shadowColorTextures[Number(name.slice(11) || 0)] || whiteTexture;

@@ -2503,3 +2503,67 @@ html.cx {
   border: 1px solid #667057;
   color: #e4edda;
 }
+#cx .cx-plugins {
+  width: min(360px, calc(100vw - 2 * var(--gap)));
+}
+#cx .cx-plugin-list {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+#cx .cx-plugin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  background: var(--inset);
+  cursor: pointer;
+}
+#cx .cx-plugin-text {
+  display: grid;
+  gap: 3px;
+}
+#cx .cx-plugin-text b {
+  font: 600 13px/1.2 var(--ui);
+}
+#cx .cx-plugin-text small {
+  color: var(--muted);
+  font-size: 12px;
+}
+#cx .cx-plugin input {
+  appearance: none;
+  flex: none;
+  width: 38px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  position: relative;
+  cursor: pointer;
+}
+#cx .cx-plugin input::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  background: var(--muted);
+  transition: transform 0.12s;
+}
+#cx .cx-plugin input:checked {
+  border-color: var(--accent);
+}
+#cx .cx-plugin input:checked::after {
+  background: var(--accent);
+  transform: translateX(18px);
+}
+#cx .cx-plugin input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#cx .cx-plugin:has(input:disabled) {
+  cursor: default;
+}

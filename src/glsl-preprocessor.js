@@ -2383,6 +2383,8 @@ function glslLegacyPrelude(source, stage) {
         '\\s*(?:\\[[^\\]]*\\]\\s*)?[=;,(]',
     ).test(global);
   });
+  if (/\bdh_hasTexture\b/.test(source) && !/\bbool\s+dh_hasTexture\s*\(/.test(source))
+    lines.push('bool dh_hasTexture() { return false; }', 'vec4 dh_sampleTexture() { return vec4(1.0); }');
   if (stage === 'vertex') {
     lines.push(
       'in vec4 mc_Vertex;',

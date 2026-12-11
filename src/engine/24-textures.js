@@ -174,10 +174,11 @@ function vanillaMipmapLevel(source, width, height, checkAlpha) {
   return { pixels: target, width: nextWidth, height: nextHeight };
 }
 
+const blockAverageColors = {};
 function textureFromVanillaAtlas(atlas, maxLevel) {
   const context = atlas.getContext('2d'),
     base = context.getImageData(0, 0, atlas.width, atlas.height).data;
-  for (const [column, row] of Object.values(ATLAS_SLOTS)) {
+  for (const [slot, [column, row]] of Object.entries(ATLAS_SLOTS)) {
     const x0 = column * ATLAS_CELL + ATLAS_PADDING,
       y0 = row * ATLAS_CELL + ATLAS_PADDING;
     let weight = 0;
@@ -191,6 +192,7 @@ function textureFromVanillaAtlas(atlas, maxLevel) {
       }
     if (!weight) continue;
     const color = rgb.map(value => Math.round(value / weight));
+    blockAverageColors[slot] = color;
     for (let y = row * ATLAS_CELL; y < (row + 1) * ATLAS_CELL && y < atlas.height; y++)
       for (let x = column * ATLAS_CELL; x < (column + 1) * ATLAS_CELL && x < atlas.width; x++) {
         const at = (y * atlas.width + x) * 4;

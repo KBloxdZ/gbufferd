@@ -343,6 +343,7 @@ function renderRiverWater(eye, now) {
 }
 
 function renderTranslucentPhase(eye, now) {
+  renderDistantWater(eye, now);
   renderRiverWater(eye, now);
   renderLightning(eye, now);
   renderVanillaClouds(eye, now);
@@ -449,6 +450,7 @@ function renderScene(t) {
         clip[11] + sign * clip[8 + axis],
         clip[15] + sign * clip[12 + axis],
       ]);
+  dhUpdate();
   if (!temporalHistoryValid) {
     previousGbufferViewMatrix = new Float32Array(cameraGbufferViewMatrix);
     previousProjectionMatrix = new Float32Array(cameraProjectionMatrix);
@@ -538,6 +540,7 @@ function renderScene(t) {
 
   renderVanillaCelestials(eye, now);
   if (inspectorFinish(eye)) return;
+  renderDistantTerrain(eye, now);
   attachColorTargets(activeTerrainTargets, colortexCurrent, true);
   gl.viewport(0, 0, width, height);
   gl.depthMask(true);

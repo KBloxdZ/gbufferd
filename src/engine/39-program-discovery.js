@@ -1,6 +1,7 @@
 let shaderLoadBusy = false;
 const shaderYield = () => new Promise(resolve => setTimeout(resolve, 0));
-const isSceneStage = name => /^(?:gbuffers_|clrwl_gbuffers)/.test(name);
+const isSceneStage = name =>
+  /^(?:gbuffers_|clrwl_gbuffers)/.test(name) || (dhEnabled && dhSupported && /^dh_(?:terrain|water)$/.test(name));
 const isPipelineStage = name =>
   /^(?:shadow|shadow_entities|shadow_solid|shadow_cutout|shadow_water|shadow_block|shadow_lightning|clrwl_shadow|shadowcomp\d*|begin\d*|prepare\d*|deferred\d*|composite\d*|final)$/.test(
     name,
