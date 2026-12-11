@@ -22,7 +22,9 @@ function refreshVisibleChunkMeshes() {
 function ensureWorldGeometry(force = false) {
   const chunkX = Math.floor((cameraPosition[0] + (GB.state.active ? GB.state.renderOrigin[0] : 0)) / CHUNK_SIZE),
     chunkZ = Math.floor((cameraPosition[2] + (GB.state.active ? GB.state.renderOrigin[2] : 0)) / CHUNK_SIZE);
-  if (!force && chunkX === meshedChunkX && chunkZ === meshedChunkZ) return;
+  const yawBucket = Math.round(yaw / (Math.PI / 6));
+  if (!force && chunkX === meshedChunkX && chunkZ === meshedChunkZ && yawBucket === meshedYawBucket) return;
+  meshedYawBucket = yawBucket;
   meshedChunkX = chunkX;
   meshedChunkZ = chunkZ;
   const desired = new Set();
@@ -48,18 +50,35 @@ function ensureWorldGeometry(force = false) {
           ]),
         ]
       : [...desired].filter(chunkKey => !worldChunks.has(chunkKey))
-  ).sort((a, b) => {
-    const [ax, az] = a.split(',').map(Number),
-      [bx, bz] = b.split(',').map(Number);
-    return (ax - chunkX) ** 2 + (az - chunkZ) ** 2 - (bx - chunkX) ** 2 - (bz - chunkZ) ** 2;
-  });
+  ).sort((a, b) => chunkLoadOrder(a, chunkX, chunkZ) - chunkLoadOrder(b, chunkX, chunkZ));
   refreshVisibleChunkMeshes();
+}
+let meshedYawBucket = NaN;
+// what is in front of the camera loads first, what is behind it waits until the rest is there
+function viewLoadOrder(dx, dz, distance) {
+  if (distance <= 1.5) return distance;
+  const along = (dx * Math.sin(yaw) - dz * Math.cos(yaw)) / distance;
+  return distance * (along < -0.35 ? 4 : along < 0.35 ? 1.6 : 1);
+}
+function chunkLoadOrder(key, chunkX, chunkZ) {
+  const comma = key.indexOf(','),
+    dx = +key.slice(0, comma) - chunkX,
+    dz = +key.slice(comma + 1) - chunkZ;
+  return viewLoadOrder(dx, dz, Math.hypot(dx, dz));
 }
 
 let chunkMeshMs = 0,
   chunkMeshCount = 0,
   meshJob = null;
-function streamWorldChunks(timeBudgetMs = 3) {
+// missing chunks right around the camera get most of the frame, far ones only a little
+function worldStreamBudget() {
+  const next = meshJob?.key || pendingChunkKeys[0];
+  if (!next) return 3;
+  const [x, z] = next.split(',').map(Number),
+    distance = Math.hypot(x - meshedChunkX, z - meshedChunkZ);
+  return distance <= 3 ? 24 : distance <= 6 ? 14 : distance <= 10 ? 8 : 4;
+}
+function streamWorldChunks(timeBudgetMs = worldStreamBudget()) {
   const deadline = performance.now() + timeBudgetMs;
   let changed = false;
   while (performance.now() < deadline) {

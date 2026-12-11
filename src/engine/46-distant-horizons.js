@@ -6,7 +6,7 @@ const DH_CHUNKS = 1024,
   DH_SIDE = DH_TILE + 2,
   DH_SAMPLES = DH_SIDE * DH_SIDE,
   DH_BATCH = 64,
-  DH_SPLIT = [0, 6, 5, 4, 2.5, 2, 2, 2],
+  DH_SPLIT = [0, 6, 5, 4, 3.5, 3, 3, 3],
   DH_MAX_QUADS = 16384,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
@@ -103,7 +103,7 @@ function dhUpdateProjection() {
 // quadtree around the camera, a tile splits while the camera is closer than DH_SPLIT tile sizes
 function dhSelectTiles(cx, cz) {
   const out = [],
-    inner = RENDER_DISTANCE * 0.5;
+    inner = 0;
   let rootLevel = 0;
   while (DH_TILE << rootLevel < DH_DISTANCE) rootLevel++;
   const rootSize = DH_TILE << rootLevel;
@@ -343,7 +343,17 @@ function dhMeshTile(tile, data, offset) {
   const at = (i, j) => data[offset + (j + 1) * DH_SIDE + (i + 1)];
   const heightOf = v => (v & 0x7ff) - 1024;
   // coarse cells snap to their own size, so far terrain reads as big blocks and not as thin columns
-  const topOf = s > 1 ? v => Math.round((heightOf(v) + 1) / s) * s : v => heightOf(v) + 1;
+  const waterTop = RIVER_LEVEL + 1;
+  const topOf =
+    s > 1
+      ? v => {
+          const raw = heightOf(v) + 1,
+            snapped = Math.round(raw / s) * s;
+          // banks stay above the river and beds below it, or the snap opens a gap along the water
+          if ((v >> 14) & 1) return Math.min(snapped, RIVER_LEVEL);
+          return raw >= waterTop ? Math.max(snapped, waterTop) : snapped;
+        }
+      : v => heightOf(v) + 1;
   const vertex = (o, x, y, z, normal, color, material) => {
     f32[o] = x;
     f32[o + 1] = y;
@@ -723,6 +733,19 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
     dh.tiles = next;
     dh.queue = [...next.values()].filter(tile => tile.state === 'queued');
     dh.wanted = [...next.values()];
+    dh.queueYaw = NaN;
+  }
+  const yawBucket = Math.round(yaw / (Math.PI / 6));
+  if (dh.queue.length && yawBucket !== dh.queueYaw) {
+    dh.queueYaw = yawBucket;
+    const order = tile => {
+      const dx = tile.x0 + tile.size / 2 - cameraPosition[0],
+        dz = tile.z0 + tile.size / 2 - cameraPosition[2],
+        center = Math.hypot(dx, dz) || 1;
+      const along = (dx * Math.sin(yaw) - dz * Math.cos(yaw)) / center;
+      return (tile.distance + 48) * (along < -0.35 ? 4 : along < 0.35 ? 1.6 : 1);
+    };
+    dh.queue.sort((a, b) => order(a) - order(b));
   }
   const deadline = performance.now() + budgetMs;
   if (!dhSendToWorkers())
