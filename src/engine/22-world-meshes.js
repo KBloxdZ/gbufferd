@@ -220,12 +220,13 @@ function shadowCasterVisible(mesh) {
   }
   return true;
 }
-function drawWorldMeshes(shadow = false, layerProgram = null) {
+function drawWorldMeshes(shadow = false, layerProgram = null, mergeLeaves = false) {
   if (GB.hooks.warmGeometry()) return;
   const minFilter = dirtTexture.params.get(gl.TEXTURE_MIN_FILTER);
   try {
     if (layerProgram) {
       for (const layer of ['solid', 'leaves', 'plants']) {
+        if (layer === 'leaves' && mergeLeaves) continue;
         dirtTexture.params.set(gl.TEXTURE_MIN_FILTER, layer === 'plants' ? gl.NEAREST : minFilter);
         gl.textureStamp = (gl.textureStamp || 0) + 1;
         const program = layerProgram(layer);
@@ -252,9 +253,10 @@ function drawWorldMeshes(shadow = false, layerProgram = null) {
           const bytes = mesh.indexType === gl.UNSIGNED_INT ? 4 : 2;
           if ((layer === 'leaves' && !mesh.cutoutIndexCount) || (layer === 'plants' && !mesh.plantIndexCount)) continue;
           gl.bindVertexArray(mesh.vao);
-          u1f(program, 'viewerAlphaTestRef', layer === 'solid' ? 0 : 0.1);
+          const merged = layer === 'solid' && mergeLeaves && mesh.cutoutIndexCount ? mesh.cutoutIndexCount : 0;
+          u1f(program, 'viewerAlphaTestRef', layer === 'solid' && !merged ? 0 : 0.1);
           if (layer === 'solid')
-            gl.drawElements(gl.TRIANGLES, mesh.solidIndexCount ?? mesh.indexCount, mesh.indexType, 0);
+            gl.drawElements(gl.TRIANGLES, (mesh.solidIndexCount ?? mesh.indexCount) + merged, mesh.indexType, 0);
           else if (layer === 'leaves')
             gl.drawElements(gl.TRIANGLES, mesh.cutoutIndexCount, mesh.indexType, mesh.solidIndexCount * bytes);
           else gl.drawElements(gl.TRIANGLES, mesh.plantIndexCount, mesh.indexType, mesh.plantIndexOffset * bytes);
@@ -286,20 +288,23 @@ function drawWorldMeshes(shadow = false, layerProgram = null) {
         )
           continue;
         const bytes = mesh.indexType === gl.UNSIGNED_INT ? 4 : 2;
-        gl.bindVertexArray(mesh.vao);
         if (plants) {
-          if (!mesh.plantIndexCount) continue;
-          if (!shadow) u1f(activeProgram, 'viewerAlphaTestRef', 0.1);
+          if (!mesh.plantIndexCount || shadow) continue;
+          gl.bindVertexArray(mesh.vao);
+          u1f(activeProgram, 'viewerAlphaTestRef', 0.1);
           gl.drawElements(gl.TRIANGLES, mesh.plantIndexCount, mesh.indexType, mesh.plantIndexOffset * bytes);
         } else if (shadow) {
-          gl.drawElements(gl.TRIANGLES, mesh.plantIndexOffset ?? mesh.indexCount, mesh.indexType, 0);
+          gl.bindVertexArray(mesh.vao);
+          gl.drawElements(gl.TRIANGLES, mesh.indexCount, mesh.indexType, 0);
         } else {
-          u1f(activeProgram, 'viewerAlphaTestRef', 0);
-          gl.drawElements(gl.TRIANGLES, mesh.solidIndexCount ?? mesh.indexCount, mesh.indexType, 0);
-          if (mesh.cutoutIndexCount) {
-            u1f(activeProgram, 'viewerAlphaTestRef', 0.1);
-            gl.drawElements(gl.TRIANGLES, mesh.cutoutIndexCount, mesh.indexType, mesh.solidIndexCount * bytes);
-          }
+          gl.bindVertexArray(mesh.vao);
+          u1f(activeProgram, 'viewerAlphaTestRef', mesh.cutoutIndexCount ? 0.1 : 0);
+          gl.drawElements(
+            gl.TRIANGLES,
+            (mesh.solidIndexCount ?? mesh.indexCount) + (mesh.cutoutIndexCount || 0),
+            mesh.indexType,
+            0,
+          );
         }
       }
     }

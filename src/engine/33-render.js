@@ -38,6 +38,7 @@ function renderShadowPass(eye, now) {
             return next;
           }
         : null,
+      (shadowSolid || program) === (shadowCutout || program),
     );
     if (current !== program) {
       gl.useProgram(program);
@@ -554,20 +555,24 @@ function renderScene(t) {
   u1i(activeProgram, 'renderStage', 8);
   {
     let current = activeProgram;
-    drawWorldMeshes(false, layer => {
-      const program = (layer !== 'solid' && activeCutoutProgram) || activeProgram;
-      if (program !== current) {
-        const targets = program === activeProgram ? activeTerrainTargets : activeCutoutTargets;
-        attachColorTargets(targets, colortexCurrent, true);
-        gl.viewport(0, 0, width, height);
-        applyPackBlend(programNames.get(program) || 'gbuffers_terrain', targets);
-        gl.useProgram(program);
-        setUniforms(program, cameraViewMatrix, cameraProjectionMatrix, eye, now);
-        current = program;
-      }
-      u1i(program, 'renderStage', layer === 'solid' ? 8 : layer === 'leaves' ? 9 : 10);
-      return program;
-    });
+    drawWorldMeshes(
+      false,
+      layer => {
+        const program = (layer !== 'solid' && activeCutoutProgram) || activeProgram;
+        if (program !== current) {
+          const targets = program === activeProgram ? activeTerrainTargets : activeCutoutTargets;
+          attachColorTargets(targets, colortexCurrent, true);
+          gl.viewport(0, 0, width, height);
+          applyPackBlend(programNames.get(program) || 'gbuffers_terrain', targets);
+          gl.useProgram(program);
+          setUniforms(program, cameraViewMatrix, cameraProjectionMatrix, eye, now);
+          current = program;
+        }
+        u1i(program, 'renderStage', layer === 'solid' ? 8 : layer === 'leaves' ? 9 : 10);
+        return program;
+      },
+      !activeCutoutProgram,
+    );
     if (current !== activeProgram) {
       attachColorTargets(activeTerrainTargets, colortexCurrent, true);
       gl.viewport(0, 0, width, height);

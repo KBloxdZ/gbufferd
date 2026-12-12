@@ -1,12 +1,12 @@
-// lod terrain out to 512 blocks for packs that have dh_terrain, the heights come from a compute shader becuz the cpu was way to slow for evrything
-const DH_CHUNKS = 32,
+// lod terrain out to 800 blocks for packs that have dh_terrain, the heights come from a compute shader becuz the cpu was way to slow for evrything
+const DH_CHUNKS = 50,
   DH_DISTANCE = DH_CHUNKS * 16,
-  DH_TILE = 32,
+  DH_TILE = 64,
   DH_SIDE = DH_TILE + 2,
   DH_SAMPLES = DH_SIDE * DH_SIDE,
-  DH_BATCH = 16,
-  DH_SPLIT = [0, 8.5, 4.5, 2.5, 1.5, 1.5],
-  DH_MAX_QUADS = 16384,
+  DH_BATCH = 8,
+  DH_SPLIT = [0, 3.5, 3.25, 1.75, 1],
+  DH_MAX_QUADS = 65536,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
 const DH_TREE_LEVELS = 3,
