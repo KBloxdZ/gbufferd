@@ -10,7 +10,7 @@ const syncDistantHorizons = () => {
   dhToggle.checked = control.enabled && control.supported;
   dhToggle.disabled = dhBusy || !control.supported || !!gbufferd.busy;
   dhNote.textContent = control.supported
-    ? 'Level of detail terrain out to ' + control.chunks * 16 + ' blocks'
+    ? 'Level of detail terrain out to ' + control.chunks + ' chunks'
     : 'This shaderpack has no Distant Horizons support';
 };
 const syncDistantHorizonsLoading = () => {
