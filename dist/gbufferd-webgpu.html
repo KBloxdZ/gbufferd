@@ -18511,7 +18511,8 @@ function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
       dirtDepth: sceneWorldNow()?.dirtDepth ?? 3,
     };
   const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3)),
-    biome = biomeAt(x, z);
+    found = biomeAt(x, z),
+    biome = found === 1 && height > 92 + gradientNoise(x, z, 34, 0x41d7) * 8 ? 0 : found;
   const snowLine = 142 + gradientNoise(x, z, 42, 0x2857) * 12;
   const exposed = height > 112 && (slope >= 3 || height > 132 + gradientNoise(x, z, 28, 0x72f1) * 10);
   const river = riverColumn(x, z),
@@ -28908,7 +28909,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let snowLine = 142.0 + gradientNoise(x, z, 42.0, 0x2857) * 12.0;
   let exposed = height > 112.0 && (slope >= 3.0 || height > 132.0 + gradientNoise(x, z, 28.0, 0x72f1) * 10.0);
   let r = river(x, z);
-  let biome = biomeAt(x, z);
+  var biome = biomeAt(x, z);
+  if (biome == 1 && center > 92.0 + gradientNoise(x, z, 34.0, 0x41d7) * 8.0) { biome = 0; }
   var water = center < RIVER_LEVEL && r.x < r.y + 2.0;
   var surface = 0u;
   if (r.x < r.y + 3.0) { surface = select(1u, 2u, fractalNoise(x, z, 14.0, 0x28a, 2) > 0.06); }
@@ -29031,6 +29033,7 @@ const dhPackColor = c =>
 const dhPackNormal = (x, y, z) => ((x & 255) | ((y & 255) << 8) | ((z & 255) << 16)) >>> 0;
 const DH_NORMALS = {
   up: dhPackNormal(0, 127, 0),
+  down: dhPackNormal(0, -127, 0),
   north: dhPackNormal(0, 0, -127),
   south: dhPackNormal(0, 0, 127),
   west: dhPackNormal(-127, 0, 0),
@@ -29416,9 +29419,10 @@ function dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, grow) {
     }
 }
 function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
-  const box = (x0, y0, z0, x1, y1, z1, color, material) => {
+  const box = (x0, y0, z0, x1, y1, z1, color, material, bottom = true) => {
     if (y1 <= y0) return;
     quad(x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, DH_NORMALS.up, color, material);
+    if (bottom) quad(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, DH_NORMALS.down, color, material);
     quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, DH_NORMALS.west, color, material);
     quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, DH_NORMALS.east, color, material);
     quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, DH_NORMALS.north, color, material);
@@ -29459,17 +29463,26 @@ function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
           trunk = (species === 'spruce' ? 8 : species === 'birch' ? 6 : 4) + Math.floor(hashNoise(x, z, 0x93e5) * 3),
           base = s === 1 ? height + 1 : topOf(value),
           crown = base + trunk,
-          leaves = paint(species + 'Leaves'),
+          shade = 0.84 + hashNoise(x, z, 0x6d21) * 0.24,
+          leafColor = colors[species + 'Leaves'],
+          leaves = dhPackColor(leafColor.map(c => c * shade)),
+          under = dhPackColor(leafColor.map(c => c * shade * 0.86)),
           log = paint(species + 'Log');
+        const crownLayer = (r, y0, y1, color) => {
+          if (r < 2) return box(x - r, y0, z - r, x + r + 1, y1, z + r + 1, color, DH_MATERIAL.leaves);
+          box(x - r, y0, z - r + 1, x + r + 1, y1, z + r, color, DH_MATERIAL.leaves);
+          box(x - r + 1, y0, z - r, x + r, y1, z - r + 1, color, DH_MATERIAL.leaves);
+          box(x - r + 1, y0, z + r, x + r, y1, z + r + 1, color, DH_MATERIAL.leaves);
+        };
         if (species === 'spruce') {
-          box(x, base, z, x + 1, base + 3, z + 1, log, DH_MATERIAL.wood);
-          box(x - 3, base + 3, z - 3, x + 4, crown - 3, z + 4, leaves, DH_MATERIAL.leaves);
-          box(x - 2, crown - 3, z - 2, x + 3, crown, z + 3, leaves, DH_MATERIAL.leaves);
-          box(x - 1, crown, z - 1, x + 2, crown + 2, z + 2, leaves, DH_MATERIAL.leaves);
+          box(x, base - (s > 1 ? s : 0), z, x + 1, base + 3, z + 1, log, DH_MATERIAL.wood, false);
+          crownLayer(3, base + 3, crown - 3, under);
+          crownLayer(2, crown - 3, crown, leaves);
+          crownLayer(1, crown, crown + 2, leaves);
         } else {
-          box(x, base, z, x + 1, crown - 2, z + 1, log, DH_MATERIAL.wood);
-          box(x - 2, crown - 2, z - 2, x + 3, crown, z + 3, leaves, DH_MATERIAL.leaves);
-          box(x - 1, crown, z - 1, x + 2, crown + 2, z + 2, leaves, DH_MATERIAL.leaves);
+          box(x, base - (s > 1 ? s : 0), z, x + 1, crown - 2, z + 1, log, DH_MATERIAL.wood, false);
+          crownLayer(2, crown - 2, crown, under);
+          crownLayer(1, crown, crown + 2, leaves);
         }
       }
 }
@@ -29627,6 +29640,33 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
   }
 }
 
+function dhLoadedRadius() {
+  const cx = Math.floor(cameraPosition[0] / CHUNK_SIZE),
+    cz = Math.floor(cameraPosition[2] / CHUNK_SIZE),
+    key = cx + ',' + cz + ',' + worldChunks.size + ',' + RENDER_CHUNK_RADIUS;
+  if (dh.loadedKey === key) return dh.loadedRadius;
+  let radius = RENDER_CHUNK_RADIUS;
+  for (let r = 0; r <= RENDER_CHUNK_RADIUS && radius === RENDER_CHUNK_RADIUS; r++)
+    for (let dz = -r; dz <= r && radius === RENDER_CHUNK_RADIUS; dz++)
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r || dx * dx + dz * dz > r * r + r) continue;
+        if (!worldChunks.has(cx + dx + ',' + (cz + dz))) {
+          radius = Math.max(0, r - 1);
+          break;
+        }
+      }
+  dh.loadedKey = key;
+  dh.loadedRadius = radius;
+  return radius;
+}
+function dhFadeFar() {
+  const target = Math.min(RENDER_DISTANCE, Math.max(32, dhLoadedRadius() * CHUNK_SIZE) / 0.6),
+    now = performance.now(),
+    step = Math.min(1, (now - (dh.fadeTime || now)) / 1000);
+  dh.fadeTime = now;
+  dh.fadeFar = !dh.fadeFar || target < dh.fadeFar ? target : dh.fadeFar + (target - dh.fadeFar) * step;
+  return dh.fadeFar;
+}
 function dhCoveredByChunks(tile) {
   if (tile.maxY === undefined) return false;
   const dx = Math.max(Math.abs(tile.x0 - cameraPosition[0]), Math.abs(tile.x0 + tile.size - cameraPosition[0])),
@@ -29713,6 +29753,7 @@ function renderDistantTerrain(eye, now) {
     applyPackBlend('dh_terrain', targets);
     gl.useProgram(program);
     setUniforms(program, cameraViewMatrix, dh.projection, eye, now);
+    u1f(program, 'far', dhFadeFar());
     for (const tile of tiles) {
       if (!tile.opaqueQuads) continue;
       gl.bindVertexArray(tile.vao);
@@ -29791,6 +29832,7 @@ function renderDistantWater(eye, now) {
   applyPackBlend(resolved, targets);
   gl.useProgram(program);
   setUniforms(program, cameraViewMatrix, dh.projection, eye, now);
+  u1f(program, 'far', dhFadeFar());
   gl.bindVertexArray(water.vao);
   gl.drawElements(gl.TRIANGLES, water.quads * 6, gl.UNSIGNED_INT, 0);
   gl.disable(gl.BLEND);

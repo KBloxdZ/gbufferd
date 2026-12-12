@@ -99,7 +99,8 @@ function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
       dirtDepth: sceneWorldNow()?.dirtDepth ?? 3,
     };
   const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3)),
-    biome = biomeAt(x, z);
+    found = biomeAt(x, z),
+    biome = found === 1 && height > 92 + gradientNoise(x, z, 34, 0x41d7) * 8 ? 0 : found;
   const snowLine = 142 + gradientNoise(x, z, 42, 0x2857) * 12;
   const exposed = height > 112 && (slope >= 3 || height > 132 + gradientNoise(x, z, 28, 0x72f1) * 10);
   const river = riverColumn(x, z),
