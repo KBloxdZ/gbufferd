@@ -5,8 +5,8 @@ const DH_CHUNKS = 1024,
   DH_TILE = 32,
   DH_SIDE = DH_TILE + 2,
   DH_SAMPLES = DH_SIDE * DH_SIDE,
-  DH_BATCH = 64,
-  DH_SPLIT = [0, 6, 5, 4, 3.5, 3, 3, 3],
+  DH_BATCH = 16,
+  DH_SPLIT = [0, 6, 5, 4.5, 4, 3, 2.5, 2.5],
   DH_MAX_QUADS = 16384,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
@@ -217,14 +217,27 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let step = t.z;
   let x = f32(t.x + (sample % SIDE - 1) * step + step / 2);
   let z = f32(t.y + (sample / SIDE - 1) * step + step / 2);
-  let height = terrainHeight(x, z);
-  let slope = max(max(abs(height - terrainHeight(x + 1.0, z)), abs(height - terrainHeight(x - 1.0, z))),
-                  max(abs(height - terrainHeight(x, z + 1.0)), abs(height - terrainHeight(x, z - 1.0))));
+  let center = terrainHeight(x, z);
+  // like distant horizons, a coarse column stands as high as the highest column it covers
+  var height = center;
+  if (step > 1) {
+    let n = min(step, 4);
+    let spacing = f32(step) / f32(n);
+    let x0 = f32(t.x + (sample % SIDE - 1) * step);
+    let z0 = f32(t.y + (sample / SIDE - 1) * step);
+    for (var j = 0; j < n; j++) {
+      for (var i = 0; i < n; i++) {
+        height = max(height, terrainHeight(x0 + (f32(i) + 0.5) * spacing, z0 + (f32(j) + 0.5) * spacing));
+      }
+    }
+  }
+  let slope = max(max(abs(center - terrainHeight(x + 1.0, z)), abs(center - terrainHeight(x - 1.0, z))),
+                  max(abs(center - terrainHeight(x, z + 1.0)), abs(center - terrainHeight(x, z - 1.0))));
   let forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600.0, z - 120.0, 95.0, 0x294df, 3));
   let snowLine = 142.0 + gradientNoise(x, z, 42.0, 0x2857) * 12.0;
   let exposed = height > 112.0 && (slope >= 3.0 || height > 132.0 + gradientNoise(x, z, 28.0, 0x72f1) * 10.0);
   let r = river(x, z);
-  let water = height < RIVER_LEVEL && r.x < r.y + 2.0;
+  let water = center < RIVER_LEVEL && r.x < r.y + 2.0;
   var surface = 0u;
   if (r.x < r.y + 3.0) { surface = select(1u, 2u, fractalNoise(x, z, 14.0, 0x28a, 2) > 0.06); }
   else if (height > snowLine && slope < 6.0) { surface = 3u; }
@@ -342,18 +355,7 @@ function dhMeshTile(tile, data, offset) {
     maxY = -Infinity;
   const at = (i, j) => data[offset + (j + 1) * DH_SIDE + (i + 1)];
   const heightOf = v => (v & 0x7ff) - 1024;
-  // coarse cells snap to their own size, so far terrain reads as big blocks and not as thin columns
-  const waterTop = RIVER_LEVEL + 1;
-  const topOf =
-    s > 1
-      ? v => {
-          const raw = heightOf(v) + 1,
-            snapped = Math.round(raw / s) * s;
-          // banks stay above the river and beds below it, or the snap opens a gap along the water
-          if ((v >> 14) & 1) return Math.min(snapped, RIVER_LEVEL);
-          return raw >= waterTop ? Math.max(snapped, waterTop) : snapped;
-        }
-      : v => heightOf(v) + 1;
+  const topOf = v => heightOf(v) + 1;
   const vertex = (o, x, y, z, normal, color, material) => {
     f32[o] = x;
     f32[o + 1] = y;
@@ -832,6 +834,11 @@ function dhAttach(targets, textures) {
   attachColorTargets(targets, textures, true);
   gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, dh.depth);
 }
+// the scene depth goes back on, or the real chunks would write their depth into the lod buffer
+function dhDetach() {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, sceneDepthAttachment);
+}
 
 function renderDistantTerrain(eye, now) {
   if (!dhActive()) return;
@@ -858,6 +865,7 @@ function renderDistantTerrain(eye, now) {
     }
   }
   copyDepthSnapshots(framebuffer, depthCopyFramebuffer, dh.depthTextures, width, height);
+  dhDetach();
   inspectorCapture('dh_terrain');
 }
 // all water of the visible tiles sits in one buffer, a water program binds a lot per draw
@@ -931,6 +939,7 @@ function renderDistantWater(eye, now) {
   gl.drawElements(gl.TRIANGLES, water.quads * 6, gl.UNSIGNED_INT, 0);
   gl.disable(gl.BLEND);
   copyDepthSnapshots(framebuffer, depthCopyFramebuffer, [dh.depthTextures[0]], width, height);
+  dhDetach();
   for (const target of targets) riverCopy(riverScratch[target], colortexCurrent[target]);
   inspectorCapture('dh_water');
 }

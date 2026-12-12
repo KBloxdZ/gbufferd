@@ -56,7 +56,8 @@ function ensureWorldGeometry(force = false) {
 let meshedYawBucket = NaN;
 // what is in front of the camera loads first, what is behind it waits until the rest is there
 function viewLoadOrder(dx, dz, distance) {
-  if (distance <= 1.5) return distance;
+  // the pack fades lod terrain out close to the camera, so everything near loads by distance alone
+  if (distance <= 9) return distance;
   const along = (dx * Math.sin(yaw) - dz * Math.cos(yaw)) / distance;
   return distance * (along < -0.35 ? 4 : along < 0.35 ? 1.6 : 1);
 }
@@ -76,7 +77,7 @@ function worldStreamBudget() {
   if (!next) return 3;
   const [x, z] = next.split(',').map(Number),
     distance = Math.hypot(x - meshedChunkX, z - meshedChunkZ);
-  return distance <= 3 ? 24 : distance <= 6 ? 14 : distance <= 10 ? 8 : 4;
+  return distance <= 4 ? 45 : distance <= 9 ? 22 : 6;
 }
 function streamWorldChunks(timeBudgetMs = worldStreamBudget()) {
   const deadline = performance.now() + timeBudgetMs;
