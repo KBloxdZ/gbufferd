@@ -77,7 +77,7 @@ function worldStreamBudget() {
   if (!next) return 3;
   const [x, z] = next.split(',').map(Number),
     distance = Math.hypot(x - meshedChunkX, z - meshedChunkZ);
-  return distance <= 4 ? 45 : distance <= 9 ? 22 : 6;
+  return distance <= 3 ? 24 : distance <= 6 ? 14 : distance <= 10 ? 8 : 4;
 }
 function streamWorldChunks(timeBudgetMs = worldStreamBudget()) {
   const deadline = performance.now() + timeBudgetMs;
