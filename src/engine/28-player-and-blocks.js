@@ -447,6 +447,7 @@ document.addEventListener('keydown', event => {
   if (event.code !== 'F6') return;
   event.preventDefault();
   engineBlockLight = !engineBlockLight;
+  resetChunkWorkers();
   for (const key of worldChunks.keys()) pendingChunkRebuilds.add(key);
   temporalHistoryValid = false;
   setStatus('Vanilla block light ' + (engineBlockLight ? 'on' : 'off') + ' (F6)', 'good', {
@@ -506,6 +507,7 @@ function rebuildChunksAround(x, z) {
   ])
     immediate.add(Math.floor((x + dx) / CHUNK_SIZE) + ',' + Math.floor((z + dz) / CHUNK_SIZE));
   for (const key of touched) {
+    noteChunkEdit(key);
     if (immediate.has(key)) {
       pendingChunkRebuilds.delete(key);
       rebuildChunkNow(key);

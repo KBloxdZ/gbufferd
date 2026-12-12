@@ -180,8 +180,12 @@ function createChunkMesh(chunkX, chunkZ) {
 function* createChunkMeshSteps(chunkX, chunkZ) {
   if (GB.state.active) return yield* GB.hooks.meshSteps(chunkX, chunkZ);
   if (!(window.wgpuDimension === 'overworld')) return yield* createNetherChunkMeshSteps(chunkX, chunkZ);
-  const vertices = [],
-    indices = [],
+  return uploadChunkMeshData(yield* createChunkMeshDataSteps(chunkX, chunkZ));
+}
+function* createChunkMeshDataSteps(chunkX, chunkZ) {
+  let vertices = new Float32Array(35 * 4096),
+    vertexFloats = 0;
+  const indices = [],
     cutoutIndices = [],
     plantIndices = [],
     stride = 35,
@@ -263,7 +267,9 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
       for (const position of removedByChunk.get(cx + ',' + cz) || [])
         if (removedBlocks.has(position)) removedLocal.add(localKey(...parseKey(position)));
     }
-  const endFrames = window.wgpuEndFrames?.size ? window.wgpuEndFrames : null;
+  const endFrames = window.wgpuEndFrames?.size ? window.wgpuEndFrames : null,
+    endLocal = new Set();
+  if (endFrames) for (const frameKey of endFrames.keys()) endLocal.add(localKey(...parseKey(frameKey)));
   for (const [position, type] of treeBlocks) {
     treeLocal.set(localKey(...parseKey(position)), type);
     const first = position.indexOf(','),
@@ -415,13 +421,12 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
   const localSkyLightAt = (x, y, z) => {
     const k = localKey(x, y, z),
       column = columnAt(x, z);
-    if (
-      endFrames?.has(key(x, y, z)) ||
-      placedLocal.has(k) ||
-      (!removedLocal.has(k) && (y <= column.height || treeLocal.has(k)))
-    )
+    if (endLocal.has(k) || placedLocal.has(k) || (!removedLocal.has(k) && (y <= column.height || treeLocal.has(k))))
       return null;
-    return Math.min(column.water && y <= RIVER_LEVEL ? Math.max(0, 15 - (RIVER_LEVEL - y)) : 15, y > column.height ? 15 : 0);
+    return Math.min(
+      column.water && y <= RIVER_LEVEL ? Math.max(0, 15 - (RIVER_LEVEL - y)) : 15,
+      y > column.height ? 15 : 0,
+    );
   };
   const smoothSkyLight = (p, n, fallback, center) => {
     if (!skyRegion.size) return fallback;
@@ -457,44 +462,51 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     return Math.min(fallback, 8 + 16 * level);
   };
   let vertexRenderType = -1;
-  const pushVertex = (p, n, uv, mid, material, color, tangent, center, light) =>
-    vertices.push(
-      p[0],
-      p[1],
-      p[2],
-      1,
-      n[0],
-      n[1],
-      n[2],
-      uv[0],
-      uv[1],
-      0,
-      1,
-      smoothBlockLight(p, n, material, center),
-      smoothSkyLight(p, n, light, center),
-      0,
-      1,
-      color[0],
-      color[1],
-      color[2],
-      color[3],
-      material,
-      vertexRenderType,
-      0,
-      1,
-      mid[0],
-      mid[1],
-      0,
-      1,
-      tangent[0],
-      tangent[1],
-      tangent[2],
-      tangent[3],
-      (center[0] - p[0]) * 64,
-      (center[1] - p[1]) * 64,
-      (center[2] - p[2]) * 64,
-      isEmissiveMaterial(material) ? 15 : 0,
-    );
+  const pushVertex = (p, n, uv, mid, material, color, tangent, center, light) => {
+    if (vertexFloats + stride > vertices.length) {
+      const grown = new Float32Array(vertices.length * 2);
+      grown.set(vertices);
+      vertices = grown;
+    }
+    const v = vertices,
+      o = vertexFloats;
+    vertexFloats += stride;
+    v[o] = p[0];
+    v[o + 1] = p[1];
+    v[o + 2] = p[2];
+    v[o + 3] = 1;
+    v[o + 4] = n[0];
+    v[o + 5] = n[1];
+    v[o + 6] = n[2];
+    v[o + 7] = uv[0];
+    v[o + 8] = uv[1];
+    v[o + 9] = 0;
+    v[o + 10] = 1;
+    v[o + 11] = smoothBlockLight(p, n, material, center);
+    v[o + 12] = smoothSkyLight(p, n, light, center);
+    v[o + 13] = 0;
+    v[o + 14] = 1;
+    v[o + 15] = color[0];
+    v[o + 16] = color[1];
+    v[o + 17] = color[2];
+    v[o + 18] = color[3];
+    v[o + 19] = material;
+    v[o + 20] = vertexRenderType;
+    v[o + 21] = 0;
+    v[o + 22] = 1;
+    v[o + 23] = mid[0];
+    v[o + 24] = mid[1];
+    v[o + 25] = 0;
+    v[o + 26] = 1;
+    v[o + 27] = tangent[0];
+    v[o + 28] = tangent[1];
+    v[o + 29] = tangent[2];
+    v[o + 30] = tangent[3];
+    v[o + 31] = (center[0] - p[0]) * 64;
+    v[o + 32] = (center[1] - p[1]) * 64;
+    v[o + 33] = (center[2] - p[2]) * 64;
+    v[o + 34] = isEmissiveMaterial(material) ? 15 : 0;
+  };
   const quad = (a, b, c, d, n, texture, material, color, center, block, plant = false, uvs = null) => {
     const U = uvs || [
       [0, 0],
@@ -504,7 +516,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     ];
     const faceIndices = plant ? plantIndices : texture.endsWith('_leaves') ? cutoutIndices : indices;
     vertexRenderType = texture === 'water_still' ? 1 : -1;
-    const base = vertices.length / stride,
+    const base = vertexFloats / stride,
       mid = atlasMid(texture),
       tx = b[0] - a[0],
       ty = b[1] - a[1],
@@ -546,7 +558,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     pushVertex(d, n, atlas(texture, U[3][0], U[3][1]), mid, material, shaded(d), tangent, center, light(d));
     faceIndices.push(base, base + 1, base + 2, base + 2, base + 3, base);
     if (plant) {
-      const back = vertices.length / stride,
+      const back = vertexFloats / stride,
         backNormal = n.map(value => -value),
         backTangent = [...tangent.slice(0, 3), -1];
       for (const [p, u, v] of [
@@ -724,7 +736,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
       quad(f.a, f.b, f.c, f.d, f.n, f.texture, material, white, center, block, false, f.uvs);
   }
   {
-    const remap = new Int32Array(vertices.length / stride).fill(-1),
+    const remap = new Int32Array(vertexFloats / stride).fill(-1),
       order = [];
     for (const list of [indices, cutoutIndices, plantIndices])
       for (const v of list)
@@ -737,7 +749,7 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
         remap[v] = order.length;
         order.push(v);
       }
-    const old = vertices.slice();
+    const old = vertices.slice(0, vertexFloats);
     for (let i = 0; i < order.length; i++) {
       const from = order[i] * stride,
         to = i * stride;
@@ -796,7 +808,18 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     const open = (dx, dy, dz) => !sceneWater.has(key(x + dx, y + dy, z + dz)) && !blockTypeAt(x + dx, y + dy, z + dz);
     const both = (a, b, c, d, n) => {
       quad(a, b, c, d, n, 'water_still', material, tint, center, block);
-      quad(a, d, c, b, n.map(v => -v), 'water_still', material, tint, center, block);
+      quad(
+        a,
+        d,
+        c,
+        b,
+        n.map(v => -v),
+        'water_still',
+        material,
+        tint,
+        center,
+        block,
+      );
     };
     // corner heights like minecraft: the cells around a corner averaged, sources count ten times, air pulls it down
     const surface = (wx, wz) => {
@@ -808,7 +831,12 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
       if (covered) return y + 1;
       let sum = 0,
         weight = 0;
-      for (const [dx, dz] of [[-1, -1], [-1, 0], [0, -1], [0, 0]]) {
+      for (const [dx, dz] of [
+        [-1, -1],
+        [-1, 0],
+        [0, -1],
+        [0, 0],
+      ]) {
         const h = surface(x + cx + dx, z + cz + dz);
         if (h === 1) return y + 1;
         if (h === null) continue;
@@ -865,7 +893,28 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     );
   }
   const waterIndexCount = indices.length - opaqueIndexCount;
-  const wide = vertices.length / stride > 65535,
+  const wide = vertexFloats / stride > 65535;
+  return {
+    vertices: vertices.slice(0, vertexFloats),
+    indices: wide ? new Uint32Array(indices) : new Uint16Array(indices),
+    wide,
+    opaqueIndexCount,
+    solidIndexCount,
+    cutoutIndexCount,
+    plantIndexOffset,
+    plantIndexCount,
+    waterIndexCount,
+    chunkX,
+    chunkZ,
+    minY,
+    maxY,
+    plantCount,
+    plants,
+  };
+}
+function uploadChunkMeshData(data) {
+  const stride = 35,
+    wide = data.wide,
     vao = gl.createVertexArray(),
     vertexBuffer = gl.createBuffer(),
     indexBuffer = gl.createBuffer();
@@ -886,26 +935,26 @@ function* createChunkMeshSteps(chunkX, chunkZ) {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, offset * 4);
   }
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.STATIC_DRAW);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, wide ? new Uint32Array(indices) : new Uint16Array(indices), gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, data.vertices, gl.STATIC_DRAW);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.indices, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
   return {
     vao,
     vertexBuffer,
     indexBuffer,
-    indexCount: opaqueIndexCount,
-    solidIndexCount,
-    cutoutIndexCount,
-    plantIndexOffset,
-    plantIndexCount,
-    waterIndexCount,
-    waterIndexOffset: opaqueIndexCount * (wide ? 4 : 2),
+    indexCount: data.opaqueIndexCount,
+    solidIndexCount: data.solidIndexCount,
+    cutoutIndexCount: data.cutoutIndexCount,
+    plantIndexOffset: data.plantIndexOffset,
+    plantIndexCount: data.plantIndexCount,
+    waterIndexCount: data.waterIndexCount,
+    waterIndexOffset: data.opaqueIndexCount * (wide ? 4 : 2),
     indexType: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
-    chunkX,
-    chunkZ,
-    minY,
-    maxY,
-    plantCount,
-    plants,
+    chunkX: data.chunkX,
+    chunkZ: data.chunkZ,
+    minY: data.minY,
+    maxY: data.maxY,
+    plantCount: data.plantCount,
+    plants: data.plants,
   };
 }

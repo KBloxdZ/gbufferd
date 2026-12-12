@@ -11,7 +11,9 @@ function destroyChunkMesh(mesh) {
 
 function refreshVisibleChunkMeshes() {
   visibleChunkMeshes = (
-    hostMeshes() ? GB.hooks.meshList().filter(mesh => mesh.indexCount || mesh.waterIndexCount) : [...worldChunks.values()]
+    hostMeshes()
+      ? GB.hooks.meshList().filter(mesh => mesh.indexCount || mesh.waterIndexCount)
+      : [...worldChunks.values()]
   ).sort((a, b) => {
     const ad = (a.chunkX - meshedChunkX) ** 2 + (a.chunkZ - meshedChunkZ) ** 2,
       bd = (b.chunkX - meshedChunkX) ** 2 + (b.chunkZ - meshedChunkZ) ** 2;
@@ -79,12 +81,53 @@ function worldStreamBudget() {
     distance = Math.hypot(x - meshedChunkX, z - meshedChunkZ);
   return distance <= 3 ? 24 : distance <= 6 ? 14 : distance <= 10 ? 8 : 4;
 }
+function streamWorkerChunks(deadline) {
+  let changed = false;
+  while (chunkWorkers.done.length && performance.now() < deadline) {
+    const { key, data } = chunkWorkers.done.shift();
+    if (worldChunks.has(key)) continue;
+    if (
+      Math.abs(data.chunkX - meshedChunkX) > RENDER_CHUNK_RADIUS ||
+      Math.abs(data.chunkZ - meshedChunkZ) > RENDER_CHUNK_RADIUS
+    )
+      continue;
+    const start = performance.now();
+    worldChunks.set(key, uploadChunkMeshData(data));
+    chunkMeshMs += performance.now() - start;
+    chunkMeshCount++;
+    changed = true;
+  }
+  if (!chunkWorkerPool()) return changed;
+  const rest = [];
+  let full = false;
+  for (const key of pendingChunkKeys) {
+    const comma = key.indexOf(','),
+      chunkX = +key.slice(0, comma),
+      chunkZ = +key.slice(comma + 1);
+    if (full || !chunkWorkerEligible(chunkX, chunkZ) || meshJob?.key === key) rest.push(key);
+    else if (worldChunks.has(key) || chunkWorkerInFlight(key)) continue;
+    else if (!chunkWorkerSend(key, chunkX, chunkZ)) {
+      full = true;
+      rest.push(key);
+    }
+  }
+  pendingChunkKeys = rest;
+  return changed;
+}
 function streamWorldChunks(timeBudgetMs = worldStreamBudget()) {
   const deadline = performance.now() + timeBudgetMs;
-  let changed = false;
+  let changed = streamWorkerChunks(deadline);
+  const workers = !!chunkWorkerPool();
   while (performance.now() < deadline) {
     if (!meshJob) {
-      const chunkKey = pendingChunkKeys.shift();
+      const index = workers
+        ? pendingChunkKeys.findIndex(key => {
+            const comma = key.indexOf(',');
+            return !chunkWorkerEligible(+key.slice(0, comma), +key.slice(comma + 1));
+          })
+        : 0;
+      if (index < 0) break;
+      const chunkKey = pendingChunkKeys.splice(index, 1)[0];
       if (!chunkKey) break;
       const [chunkX, chunkZ] = chunkKey.split(',').map(Number);
       if (

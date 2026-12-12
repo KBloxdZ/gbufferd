@@ -88,6 +88,7 @@ function travelTo(dimension) {
   if (typeof pendingChunkRebuilds !== 'undefined') pendingChunkRebuilds.clear();
   for (const mesh of worldChunks.values()) destroyChunkMesh(mesh);
   worldChunks.clear();
+  resetChunkWorkers();
   visibleChunkMeshes = [];
   ensureWorldGeometry(true);
   const last = window.wgpuLastPack;

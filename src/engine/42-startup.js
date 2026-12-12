@@ -251,6 +251,7 @@ function moveAcrossRiver() {
   if (typeof pendingChunkRebuilds !== 'undefined') pendingChunkRebuilds.clear();
   for (const mesh of worldChunks.values()) destroyChunkMesh(mesh);
   worldChunks.clear();
+  resetChunkWorkers();
   visibleChunkMeshes = [];
   ensureWorldGeometry(true);
   return moved;

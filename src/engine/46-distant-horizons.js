@@ -115,7 +115,10 @@ function dhSelectTiles(cx, cz) {
       dz = Math.max(z0 - cz, 0, cz - (z0 + size)),
       near = Math.hypot(dx, dz);
     if (near > DH_DISTANCE) return;
-    const far = Math.hypot(Math.max(Math.abs(x0 - cx), Math.abs(x0 + size - cx)), Math.max(Math.abs(z0 - cz), Math.abs(z0 + size - cz)));
+    const far = Math.hypot(
+      Math.max(Math.abs(x0 - cx), Math.abs(x0 + size - cx)),
+      Math.max(Math.abs(z0 - cz), Math.abs(z0 + size - cz)),
+    );
     if (far < inner) return;
     if (level > 0 && near < size * (DH_SPLIT[level] ?? DH_SPLIT.at(-1))) {
       for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) visit(level - 1, ix * 2 + i, iz * 2 + j);
@@ -253,7 +256,10 @@ function dhGpuInit() {
     bytes = DH_BATCH * DH_SAMPLES * 4;
   const module = device.createShaderModule({ code: dhWorldgenWgsl(), label: 'dh worldgen' });
   const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
-  const tiles = device.createBuffer({ size: 16 + DH_BATCH * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const tiles = device.createBuffer({
+    size: 16 + DH_BATCH * 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
   const output = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
   const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const group = device.createBindGroup({
@@ -426,11 +432,21 @@ function dhMeshTile(tile, data, offset) {
     const y = topOf(rect.value),
       [color, material] = topPacked(rect.value);
     quad(
-      tile.x0 + rect.start * s, y, tile.z0 + rect.z0 * s,
-      tile.x0 + rect.start * s, y, tile.z0 + rect.z1 * s,
-      tile.x0 + rect.end * s, y, tile.z0 + rect.z1 * s,
-      tile.x0 + rect.end * s, y, tile.z0 + rect.z0 * s,
-      DH_NORMALS.up, color, material,
+      tile.x0 + rect.start * s,
+      y,
+      tile.z0 + rect.z0 * s,
+      tile.x0 + rect.start * s,
+      y,
+      tile.z0 + rect.z1 * s,
+      tile.x0 + rect.end * s,
+      y,
+      tile.z0 + rect.z1 * s,
+      tile.x0 + rect.end * s,
+      y,
+      tile.z0 + rect.z0 * s,
+      DH_NORMALS.up,
+      color,
+      material,
     );
   };
   for (let j = 0; j < DH_TILE; j++) {
@@ -485,12 +501,34 @@ function dhMeshTile(tile, data, offset) {
           valid = top > bottom;
         }
         const same =
-          valid && start >= 0 && top === runTop && bottom === runBottom && ((value >> 11) & 7) === ((runValue >> 11) & 7);
+          valid &&
+          start >= 0 &&
+          top === runTop &&
+          bottom === runBottom &&
+          ((value >> 11) & 7) === ((runValue >> 11) & 7);
         if (start >= 0 && !same) {
           if (alongX)
-            wall(side, tile.x0 + start * s, tile.z0 + a * s, tile.x0 + b * s, tile.z0 + (a + 1) * s, runTop, runBottom, runValue);
+            wall(
+              side,
+              tile.x0 + start * s,
+              tile.z0 + a * s,
+              tile.x0 + b * s,
+              tile.z0 + (a + 1) * s,
+              runTop,
+              runBottom,
+              runValue,
+            );
           else
-            wall(side, tile.x0 + a * s, tile.z0 + start * s, tile.x0 + (a + 1) * s, tile.z0 + b * s, runTop, runBottom, runValue);
+            wall(
+              side,
+              tile.x0 + a * s,
+              tile.z0 + start * s,
+              tile.x0 + (a + 1) * s,
+              tile.z0 + b * s,
+              runTop,
+              runBottom,
+              runValue,
+            );
           start = -1;
         }
         if (valid && start < 0) {
@@ -502,10 +540,11 @@ function dhMeshTile(tile, data, offset) {
       }
     }
   }
-  if (tile.level < DH_TREE_LEVELS) dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
-    minY = Math.min(minY, low);
-    maxY = Math.max(maxY, high);
-  });
+  if (tile.level < DH_TREE_LEVELS)
+    dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
+      minY = Math.min(minY, low);
+      maxY = Math.max(maxY, high);
+    });
   const opaqueQuads = quads,
     waterY = RIVER_LEVEL + 0.875,
     waterColor = dhPackColor(colors.water);
@@ -518,14 +557,36 @@ function dhMeshTile(tile, data, offset) {
       if (run >= 0 && !wet) {
         const x0 = tile.x0 + run * s,
           x1 = tile.x0 + i * s;
-        quad(x0, waterY, z0, x0, waterY, z1, x1, waterY, z1, x1, waterY, z0, DH_NORMALS.up, waterColor, DH_MATERIAL.water);
+        quad(
+          x0,
+          waterY,
+          z0,
+          x0,
+          waterY,
+          z1,
+          x1,
+          waterY,
+          z1,
+          x1,
+          waterY,
+          z0,
+          DH_NORMALS.up,
+          waterColor,
+          DH_MATERIAL.water,
+        );
         maxY = Math.max(maxY, waterY);
         run = -1;
       }
       if (wet && run < 0) run = i;
     }
   }
-  return { bytes: new Uint8Array(words.slice(0, quads * 4 * DH_VERTEX_BYTES)), opaqueQuads, waterQuads: quads - opaqueQuads, minY, maxY };
+  return {
+    bytes: new Uint8Array(words.slice(0, quads * 4 * DH_VERTEX_BYTES)),
+    opaqueQuads,
+    waterQuads: quads - opaqueQuads,
+    minY,
+    maxY,
+  };
 }
 
 // meshing runs in a few workers built from the same functions, the main thread only uploads
@@ -564,7 +625,10 @@ function dhWorkers() {
         dh.jobs.delete(data.id);
         if (!job || job.generation !== dh.generation) return;
         const { buffer, opaqueQuads, waterQuads, minY, maxY } = data;
-        dh.uploadQueue.push({ tile: job.tile, mesh: { bytes: new Uint8Array(buffer), opaqueQuads, waterQuads, minY, maxY } });
+        dh.uploadQueue.push({
+          tile: job.tile,
+          mesh: { bytes: new Uint8Array(buffer), opaqueQuads, waterQuads, minY, maxY },
+        });
       };
       worker.onerror = error => {
         console.warn('Distant Horizons mesh worker failed', error.message);
@@ -595,7 +659,12 @@ function dhSendToWorkers() {
     dh.jobs.set(id, { tile, generation: dh.generation });
     target.busy++;
     target.worker.postMessage(
-      { id, tile: { x0: tile.x0, z0: tile.z0, size: tile.size, level: tile.level }, data: slice, colors: target.colors === colors ? null : colors },
+      {
+        id,
+        tile: { x0: tile.x0, z0: tile.z0, size: tile.size, level: tile.level },
+        data: slice,
+        colors: target.colors === colors ? null : colors,
+      },
       [slice.buffer],
     );
     target.colors = colors;
@@ -633,7 +702,13 @@ function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
         if (height > 133 || hashNoise(x, z, 0x4f1bb) > 0.08 + forest * 0.6) continue;
         if (s === 1) {
           let slope = 0;
-          for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) slope = Math.max(slope, Math.abs(heightOf(at(i + di, j + dj)) - height));
+          for (const [di, dj] of [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ])
+            slope = Math.max(slope, Math.abs(heightOf(at(i + di, j + dj)) - height));
           if (slope > 3) continue;
         }
         if (Math.hypot(x - DH_SPAWN[0], z - DH_SPAWN[1]) < 4) continue;
@@ -715,6 +790,19 @@ function dhClear() {
   dh.stats = { ready: 0, total: 0 };
 }
 
+function dhNearChunksPending() {
+  const near = key => {
+    const comma = key.indexOf(','),
+      dx = +key.slice(0, comma) - meshedChunkX,
+      dz = +key.slice(comma + 1) - meshedChunkZ;
+    return dx * dx + dz * dz <= 64;
+  };
+  if (meshJob && near(meshJob.key)) return true;
+  for (const job of chunkWorkers.jobs.values()) if (near(job.key)) return true;
+  for (const job of chunkWorkers.done) if (near(job.key)) return true;
+  for (const key of pendingChunkKeys) if (near(key)) return true;
+  return false;
+}
 function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
   if (!dhActive()) {
     if (dh.tiles.size || dh.retiring.size) dhClear();
@@ -760,9 +848,19 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
     const { tile, mesh } = dh.uploadQueue.shift();
     if (dh.tiles.get(tile.key) === tile && tile.state === 'generating') dhUpload(tile, mesh);
   }
-  if (!dh.inFlight && dh.queue.length && dh.meshQueue.length < DH_BATCH && dh.uploadQueue.length < DH_BATCH) {
+  const now = performance.now();
+  if (!dhNearChunksPending()) dh.waitSince = 0;
+  else if (!dh.waitSince) dh.waitSince = now;
+  if (
+    (!dh.waitSince || now - dh.waitSince > 2500) &&
+    !dh.inFlight &&
+    dh.queue.length &&
+    dh.meshQueue.length < DH_BATCH &&
+    dh.uploadQueue.length < DH_BATCH
+  ) {
     const batch = dh.queue.splice(0, DH_BATCH);
     for (const tile of batch) tile.state = 'generating';
+    if (dh.waitSince) dh.waitSince = now;
     dhGenerate(batch);
   }
   let ready = 0;
@@ -773,7 +871,10 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
     for (const old of dh.retiring) {
       const covered = !pending.some(
         tile =>
-          tile.x0 < old.x0 + old.size && old.x0 < tile.x0 + tile.size && tile.z0 < old.z0 + old.size && old.z0 < tile.z0 + tile.size,
+          tile.x0 < old.x0 + old.size &&
+          old.x0 < tile.x0 + tile.size &&
+          tile.z0 < old.z0 + old.size &&
+          old.z0 < tile.z0 + tile.size,
       );
       if (covered) {
         dhDestroy(old);
@@ -876,7 +977,8 @@ function dhWaterMesh() {
   dh.waterBuilt = now;
   const parts = [];
   let quads = 0;
-  for (const tile of dh.wanted) if (tile.state === 'ready' && !tile.covered && tile.waterBytes) parts.push(tile.waterBytes);
+  for (const tile of dh.wanted)
+    if (tile.state === 'ready' && !tile.covered && tile.waterBytes) parts.push(tile.waterBytes);
   for (const tile of dh.retiring) if (tile.waterBytes) parts.push(tile.waterBytes);
   const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
@@ -898,7 +1000,8 @@ function dhWaterMesh() {
   if (quads > water.capacity) {
     water.capacity = Math.max(1024, 2 ** Math.ceil(Math.log2(quads)));
     const indices = new Uint32Array(water.capacity * 6);
-    for (let q = 0; q < water.capacity; q++) indices.set([q * 4, q * 4 + 1, q * 4 + 2, q * 4 + 2, q * 4 + 3, q * 4], q * 6);
+    for (let q = 0; q < water.capacity; q++)
+      indices.set([q * 4, q * 4 + 1, q * 4 + 2, q * 4 + 2, q * 4 + 3, q * 4], q * 6);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, water.indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
   } else gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, water.indexBuffer);
