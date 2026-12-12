@@ -884,9 +884,12 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
   }
 }
 
-// a tile is left out once real chunks are meshed over all of it, until then it fills the gap
 function dhCoveredByChunks(tile) {
-  if (tile.distance > RENDER_DISTANCE) return false;
+  if (tile.maxY === undefined) return false;
+  const dx = Math.max(Math.abs(tile.x0 - cameraPosition[0]), Math.abs(tile.x0 + tile.size - cameraPosition[0])),
+    dz = Math.max(Math.abs(tile.z0 - cameraPosition[2]), Math.abs(tile.z0 + tile.size - cameraPosition[2])),
+    dy = Math.max(Math.abs(tile.minY - cameraPosition[1]), Math.abs(tile.maxY - cameraPosition[1]));
+  if (!(Math.max(Math.hypot(dx, dz), dy) < RENDER_DISTANCE * 0.6)) return false;
   const x0 = Math.floor(tile.x0 / CHUNK_SIZE),
     z0 = Math.floor(tile.z0 / CHUNK_SIZE),
     x1 = Math.ceil((tile.x0 + tile.size) / CHUNK_SIZE),
@@ -905,7 +908,16 @@ function dhVisibleTiles() {
           p[3] <
         0,
     );
-  const stamp = worldChunks.size + ',' + meshedChunkX + ',' + meshedChunkZ;
+  const stamp =
+    worldChunks.size +
+    ',' +
+    meshedChunkX +
+    ',' +
+    meshedChunkZ +
+    ',' +
+    Math.round(cameraPosition[1] / 16) +
+    ',' +
+    dh.stats.ready;
   if (dh.coverStamp !== stamp) {
     dh.coverStamp = stamp;
     for (const tile of dh.wanted) tile.covered = dhCoveredByChunks(tile);
