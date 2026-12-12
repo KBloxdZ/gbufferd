@@ -111,9 +111,10 @@ function renderWeather(eye, now) {
       if (!len) continue;
       let height = weatherTops.get(dx + ',' + dz);
       if (height === undefined) {
-        height = weatherTop(x, z);
+        height = biomeAt(x, z) === 1 ? null : weatherTop(x, z);
         weatherTops.set(dx + ',' + dz, height);
       }
+      if (height === null) continue;
       const minY = Math.max(by - radius, height),
         maxY = Math.max(by + radius, height);
       if (maxY === minY) continue;

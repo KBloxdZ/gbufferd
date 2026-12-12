@@ -583,6 +583,7 @@ function renderScene(t) {
   GB.hooks.drawShaderEntities('entities', eye, now);
   renderEndPortals(eye, now);
   renderSigns(eye, now);
+  renderSpawnButton(eye, now);
   renderDragon(eye, now);
   renderDragonRays(eye, now);
   renderSceneModels(eye, now);

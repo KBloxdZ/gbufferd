@@ -8,11 +8,24 @@ const DH_CHUNKS = 900,
   DH_SPLIT = [0, 3.5, 3.25, 2, 1.5, 7.1, 3.6, 1.225, 1],
   DH_MAX_QUADS = 65536,
   DH_VERTEX_BYTES = 24;
-const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
+const DH_MATERIAL = {
+  grass: 13,
+  sand: 9,
+  gravel: 5,
+  snow: 8,
+  stone: 2,
+  dirt: 5,
+  water: 12,
+  leaves: 1,
+  wood: 3,
+  sandstone: 9,
+  snowy_grass: 8,
+  ice: 0,
+};
 const DH_TREE_LEVELS = 3,
   DH_CHUNK = 16,
   DH_SPAWN = [SPAWN_X, SPAWN_Z];
-const DH_SURFACES = ['grass', 'sand', 'gravel', 'snow', 'stone'];
+const DH_SURFACES = ['grass', 'sand', 'gravel', 'snow', 'stone', 'sandstone', 'snowy_grass', 'ice'];
 const dh = {
   tiles: new Map(),
   wanted: [],
@@ -194,6 +207,14 @@ fn river(x: f32, z: f32) -> vec2<f32> {
   let width = 11.0 + 5.0 * (0.5 + 0.5 * gradientNoise(x, z, 100.0, 0x171a));
   return vec2<f32>(min(main, branch), width);
 }
+fn biomeAt(x: f32, z: f32) -> i32 {
+  let away = smoothRange(300.0, 560.0, length(vec2<f32>(x - ${SPAWN_X}.0, z - ${SPAWN_Z}.0)));
+  if (away <= 0.0) { return 0; }
+  let t = (fractalNoise(x + 2711.0, z - 1913.0, 1400.0, 0x3b10e, 2) + gradientNoise(x, z, 19.0, 0x5e3a) * 0.05) * away;
+  if (t > 0.17) { return 1; }
+  if (t < -0.17) { return 2; }
+  return 0;
+}
 fn terrainHeight(x: f32, z: f32) -> f32 {
   let wx = x + gradientNoise(x + 913.0, z - 247.0, 190.0, 0x154a) * 45.0;
   let wz = z + gradientNoise(x - 531.0, z + 821.0, 190.0, 0x648e) * 45.0;
@@ -238,11 +259,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let snowLine = 142.0 + gradientNoise(x, z, 42.0, 0x2857) * 12.0;
   let exposed = height > 112.0 && (slope >= 3.0 || height > 132.0 + gradientNoise(x, z, 28.0, 0x72f1) * 10.0);
   let r = river(x, z);
-  let water = center < RIVER_LEVEL && r.x < r.y + 2.0;
+  let biome = biomeAt(x, z);
+  var water = center < RIVER_LEVEL && r.x < r.y + 2.0;
   var surface = 0u;
   if (r.x < r.y + 3.0) { surface = select(1u, 2u, fractalNoise(x, z, 14.0, 0x28a, 2) > 0.06); }
+  else if (biome == 1) { surface = select(1u, 5u, exposed); }
   else if (height > snowLine && slope < 6.0) { surface = 3u; }
   else if (exposed) { surface = 4u; }
+  else if (biome == 2) { surface = 6u; }
+  if (water && biome == 2) {
+    water = false;
+    surface = 7u;
+    height = max(height, RIVER_LEVEL);
+  }
   result[id.x] = (u32(i32(height) + 1024) & 0x7ffu) | (surface << 11u) | (select(0u, 1u, water) << 14u) |
     (u32(clamp(forest, 0.0, 1.0) * 255.0) << 16u);
 }`;
@@ -322,6 +351,10 @@ function dhBlockColors() {
     sand: get('sand', [219, 207, 163]),
     gravel: get('gravel', [131, 127, 126]),
     snow: get('snow', [249, 254, 254]),
+    sandstone: get('sandstone_top', [216, 203, 155]),
+    snowy_grass: get('snow', [249, 254, 254]),
+    snowySide: get('grass_block_snow', [200, 200, 200]),
+    ice: get('ice', [145, 183, 253]),
     water: tint(get('water_still', [180, 180, 180]), [0.247, 0.463, 0.894]),
     oakLeaves: leaves,
     birchLeaves: tint(get('birch_leaves', [140, 140, 140]), [128 / 255, 167 / 255, 85 / 255]),
@@ -399,15 +432,22 @@ function dhMeshTile(tile, data, offset) {
     if (s > 1) {
       let entry = segmentCache.get(surface);
       if (!entry) {
-        const color = surface === 'grass' ? colors.dirt : colors[surface];
+        const color =
+          surface === 'grass' ? colors.dirt : surface === 'snowy_grass' ? colors.snowySide : colors[surface];
         segmentCache.set(surface, (entry = [[-Infinity, Infinity, dhPackColor(color), DH_MATERIAL[surface]]]));
       }
       return entry;
     }
+    const grassy = surface === 'grass' || surface === 'snowy_grass';
     return [
-      [top - 1, top, surface === 'grass' ? colors.grassSide : colors[surface], DH_MATERIAL[surface]],
-      ...(surface === 'grass' ? [[top - 4, top - 1, colors.dirt, DH_MATERIAL.dirt]] : []),
-      [-Infinity, surface === 'grass' ? top - 4 : top - 1, colors.stone, DH_MATERIAL.stone],
+      [
+        top - 1,
+        top,
+        surface === 'grass' ? colors.grassSide : surface === 'snowy_grass' ? colors.snowySide : colors[surface],
+        DH_MATERIAL[surface],
+      ],
+      ...(grassy ? [[top - 4, top - 1, colors.dirt, DH_MATERIAL.dirt]] : []),
+      [-Infinity, grassy ? top - 4 : top - 1, colors.stone, DH_MATERIAL.stone],
     ].map(([low, high, color, material]) => [low, high, dhPackColor(color), material]);
   };
   const wall = (side, x0, z0, x1, z1, top, bottom, value) => {
@@ -692,7 +732,8 @@ function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
           i = Math.floor((x - tile.x0) / s),
           j = Math.floor((z - tile.z0) / s),
           value = at(i, j);
-        if (((value >> 11) & 7) !== 0) continue;
+        const ground = (value >> 11) & 7;
+        if (ground !== 0 && ground !== 6) continue;
         const height = heightOf(value),
           forest = ((value >>> 16) & 255) / 255;
         if (height > 133 || hashNoise(x, z, 0x4f1bb) > 0.08 + forest * 0.6) continue;
@@ -708,7 +749,7 @@ function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
           if (slope > 3) continue;
         }
         if (Math.hypot(x - DH_SPAWN[0], z - DH_SPAWN[1]) < 4) continue;
-        const species = height > 106 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak',
+        const species = height > 106 || ground === 6 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak',
           trunk = (species === 'spruce' ? 8 : species === 'birch' ? 6 : 4) + Math.floor(hashNoise(x, z, 0x93e5) * 3),
           base = s === 1 ? height + 1 : topOf(value),
           crown = base + trunk,

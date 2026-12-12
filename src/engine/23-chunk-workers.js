@@ -26,6 +26,7 @@ function chunkWorkerSource() {
       fractalNoise,
       riverColumn,
       terrainHeight,
+      biomeAt,
       terrainColumn,
       buildTreeBlocks,
       endFrameFaces,

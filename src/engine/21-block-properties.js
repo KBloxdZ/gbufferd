@@ -9,6 +9,18 @@ const PACK_BLOCK_CANDIDATES = {
   stone: [['stone', '']],
   sand: [['sand', '']],
   gravel: [['gravel', '']],
+  sandstone: [['sandstone', '']],
+  snowy_grass: [
+    ['grass_block', 'snowy=true'],
+    ['snow_block', ''],
+    ['snow', ''],
+  ],
+  cactus: [['cactus', '']],
+  dead_bush: [
+    ['dead_bush', ''],
+    ['deadbush', ''],
+  ],
+  ice: [['ice', '']],
   snow: [
     ['snow_block', ''],
     ['snow', ''],
@@ -118,6 +130,8 @@ const LEGACY_BLOCK_PROPERTIES = [
   'block.9=water',
   'block.11=lava',
   'block.79=ice',
+  'block.81=cactus',
+  'block.32=dead_bush',
   'block.18=oak_leaves birch_leaves jungle_leaves spruce_leaves acacia_leaves dark_oak_leaves',
   'block.31=grass seagrass sweet_berry_bush',
   'block.59=wheat carrots potatoes',

@@ -80,6 +80,12 @@ function terrainHeight(x, z) {
   const bank = smoothRange(river.width + 2, river.width + 42, river.distance);
   return Math.floor(bed * (1 - bank) + natural * bank);
 }
+function biomeAt(x, z) {
+  const away = smoothRange(300, 560, Math.hypot(x - SPAWN_X, z - SPAWN_Z));
+  if (away <= 0) return 0;
+  const t = (fractalNoise(x + 2711, z - 1913, 1400, 0x3b10e, 2) + gradientNoise(x, z, 19, 0x5e3a) * 0.05) * away;
+  return t > 0.17 ? 1 : t < -0.17 ? 2 : 0;
+}
 function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
   if (sceneVoid())
     return {
@@ -92,7 +98,8 @@ function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
       scene: true,
       dirtDepth: sceneWorldNow()?.dirtDepth ?? 3,
     };
-  const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3));
+  const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3)),
+    biome = biomeAt(x, z);
   const snowLine = 142 + gradientNoise(x, z, 42, 0x2857) * 12;
   const exposed = height > 112 && (slope >= 3 || height > 132 + gradientNoise(x, z, 28, 0x72f1) * 10);
   const river = riverColumn(x, z),
@@ -102,12 +109,18 @@ function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
     ? fractalNoise(x, z, 14, 0x28a, 2) > 0.06
       ? 'gravel'
       : 'sand'
-    : height > snowLine && slope < 6
-      ? 'snow'
-      : exposed
-        ? 'stone'
-        : 'grass';
-  return { height, slope, forest, surface, water, alpine: height > 106 };
+    : biome === 1
+      ? exposed
+        ? 'sandstone'
+        : 'sand'
+      : height > snowLine && slope < 6
+        ? 'snow'
+        : exposed
+          ? 'stone'
+          : biome === 2
+            ? 'snowy_grass'
+            : 'grass';
+  return { height, slope, forest, surface, water, ice: water && biome === 2, biome, alpine: height > 106 };
 }
 function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
   const blocks = new Map(),
@@ -122,8 +135,14 @@ function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
         const x = cx * CHUNK_SIZE + (slot % 2) * 8 + 2 + Math.floor(hashNoise(cx, cz, 0x7135 + slot) * 4);
         const z = cz * CHUNK_SIZE + Math.floor(slot / 2) * 8 + 2 + Math.floor(hashNoise(cz, cx, 0x291d + slot) * 4);
         const col = columnAt(x, z);
+        if (col.biome === 1 && col.surface === 'sand' && !col.scene && col.slope <= 1) {
+          if (hashNoise(x, z, 0x4f1bb) > 0.24 || Math.hypot(x - SPAWN_X, z - SPAWN_Z) < 4) continue;
+          const tall = 1 + Math.floor(hashNoise(x, z, 0x93e5) * 3);
+          for (let y = 1; y <= tall; y++) blocks.set(key(x, col.height + y, z), 'cactus');
+          continue;
+        }
         if (
-          col.surface !== 'grass' ||
+          (col.surface !== 'grass' && col.surface !== 'snowy_grass') ||
           col.scene ||
           col.height > 133 ||
           col.slope > 3 ||
@@ -131,7 +150,7 @@ function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
         )
           continue;
         if (Math.hypot(x - SPAWN_X, z - SPAWN_Z) < 4) continue;
-        const species = col.alpine ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak';
+        const species = col.alpine || col.biome === 2 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak';
         const trunkHeight =
           (species === 'spruce' ? 8 : species === 'birch' ? 6 : 4) + Math.floor(hashNoise(x, z, 0x93e5) * 3);
         const base = col.height + 1,
@@ -302,6 +321,25 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
         : face === 'bottom'
           ? ['dirt', packBlockId('dirt', 10128), white]
           : ['grass_side', packBlockId('grass', 10132), white];
+    if (type === 'snowy_grass')
+      return face === 'top'
+        ? ['snow', packBlockId('snowy_grass', 10380), white]
+        : face === 'bottom'
+          ? ['dirt', packBlockId('dirt', 10128), white]
+          : ['grass_block_snow', packBlockId('snowy_grass', 10380), white];
+    if (type === 'sandstone' || type === 'cactus')
+      return [
+        face === 'top'
+          ? type + '_top'
+          : face === 'bottom'
+            ? type + '_bottom'
+            : type === 'cactus'
+              ? 'cactus_side'
+              : type,
+        packBlockId(type, type === 'cactus' ? 10009 : 10232),
+        white,
+      ];
+    if (type === 'ice') return ['ice', packBlockId('ice', 10080), white];
     if (type === 'dirt') return ['dirt', packBlockId('dirt', 10128), white];
     if (type === 'stone') return ['stone', packBlockId('stone', 10080), white];
     if (type === 'sand') return [type, packBlockId('sand', 10232), white];
@@ -325,13 +363,14 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
   };
   const terrainType = (x, y, z) => {
     const col = columnAt(x, z);
-    return y > col.height
-      ? null
-      : y === col.height
-        ? col.surface
-        : y >= col.height - (col.dirtDepth ?? 3) && col.surface === 'grass'
-          ? 'dirt'
-          : 'stone';
+    if (y > col.height) return null;
+    if (y === col.height) return col.surface;
+    const depth = col.height - y;
+    if (col.surface === 'grass' || col.surface === 'snowy_grass')
+      return depth <= (col.dirtDepth ?? 3) ? 'dirt' : 'stone';
+    if (col.biome === 1 && (col.surface === 'sand' || col.surface === 'sandstone'))
+      return depth <= 3 && col.surface === 'sand' ? 'sand' : depth <= 8 ? 'sandstone' : 'stone';
+    return 'stone';
   };
   const blockTypes = new Map();
   const blockTypeAt = (x, y, z) => {
@@ -514,7 +553,11 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       [1, 1],
       [0, 1],
     ];
-    const faceIndices = plant ? plantIndices : texture.endsWith('_leaves') ? cutoutIndices : indices;
+    const faceIndices = plant
+      ? plantIndices
+      : texture.endsWith('_leaves') || texture.startsWith('cactus')
+        ? cutoutIndices
+        : indices;
     vertexRenderType = texture === 'water_still' ? 1 : -1;
     const base = vertexFloats / stride,
       mid = atlasMid(texture),
@@ -578,6 +621,7 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
     type = placed || type;
     if (!type || (removedLocal.has(blockKey) && !placed) || emittedFaces.has(faceKey)) return;
     emittedFaces.add(faceKey);
+    const inset = type === 'cactus' ? 1 / 16 : 0;
     const x1 = x + 1,
       y1 = y + 1,
       z1 = z + 1,
@@ -588,13 +632,19 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       quad([x, y1, z], [x, y1, z1], [x1, y1, z1], [x1, y1, z], n, texture, material, color, center, block);
     else if (face === 'bottom')
       quad([x, y, z], [x1, y, z], [x1, y, z1], [x, y, z1], n, texture, material, color, center, block);
-    else if (face === 'north')
-      quad([x1, y, z], [x, y, z], [x, y1, z], [x1, y1, z], n, texture, material, color, center, block);
-    else if (face === 'south')
-      quad([x, y, z1], [x1, y, z1], [x1, y1, z1], [x, y1, z1], n, texture, material, color, center, block);
-    else if (face === 'west')
-      quad([x, y, z], [x, y, z1], [x, y1, z1], [x, y1, z], n, texture, material, color, center, block);
-    else quad([x1, y, z1], [x1, y, z], [x1, y1, z], [x1, y1, z1], n, texture, material, color, center, block);
+    else if (face === 'north') {
+      const zn = z + inset;
+      quad([x1, y, zn], [x, y, zn], [x, y1, zn], [x1, y1, zn], n, texture, material, color, center, block);
+    } else if (face === 'south') {
+      const zs = z1 - inset;
+      quad([x, y, zs], [x1, y, zs], [x1, y1, zs], [x, y1, zs], n, texture, material, color, center, block);
+    } else if (face === 'west') {
+      const xw = x + inset;
+      quad([xw, y, z], [xw, y, z1], [xw, y1, z1], [xw, y1, z], n, texture, material, color, center, block);
+    } else {
+      const xe = x1 - inset;
+      quad([xe, y, z1], [xe, y, z], [xe, y1, z], [xe, y1, z1], n, texture, material, color, center, block);
+    }
   };
   const plant = (x, y, z, texture, material, tint) => {
     if (
@@ -658,14 +708,20 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       if (col.surface === 'void') continue;
       minY = Math.min(minY, height);
       maxY = Math.max(maxY, height + 2);
-      if (!treeLocal.has(localKey(x, height + 1, z))) emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
+      const above = treeLocal.get(localKey(x, height + 1, z));
+      if (!above || above === 'cactus') emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
       for (const [face, dx, dy, dz] of sides) {
         const neighborHeight = heightAt(x + dx, z + dz);
         minY = Math.min(minY, neighborHeight);
         for (let y = neighborHeight + 1; y <= height; y++)
           if (!treeLocal.has(localKey(x + dx, y, z + dz))) emitFace(x, y, z, terrainType(x, y, z), face, [dx, dy, dz]);
       }
-      if (col.surface !== 'grass' || col.scene || treeLocal.has(localKey(x, height + 1, z))) continue;
+      if (col.biome === 1 && col.surface === 'sand' && !col.scene && !above && hashNoise(x, z, 0x958c) < 0.014) {
+        plant(x, height + 1, z, 'dead_bush', packBlockId('dead_bush', 10005), white);
+        plantCount++;
+        continue;
+      }
+      if (col.surface !== 'grass' || col.scene || above) continue;
       const coverage = 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392)),
         chance = hashNoise(x, z, 0x958c);
       if (chance > coverage) continue;
@@ -768,7 +824,97 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
   for (let z = minZ; z <= maxZ; z++) {
     yield;
     for (let x = minX; x <= maxX; x++) {
-      if (!columnAt(x, z).water) continue;
+      const col = columnAt(x, z);
+      if (!col.water) continue;
+      if (col.ice) {
+        const y0 = RIVER_LEVEL,
+          y1 = RIVER_LEVEL + 1,
+          material = packBlockId('ice', 10080),
+          center = [x + 0.5, y0 + 0.5, z + 0.5],
+          block = [x, y0, z],
+          open = (dx, dz) => {
+            const next = columnAt(x + dx, z + dz);
+            return !next.ice && next.height < y0;
+          };
+        maxY = Math.max(maxY, y1);
+        quad(
+          [x, y1, z],
+          [x, y1, z + 1],
+          [x + 1, y1, z + 1],
+          [x + 1, y1, z],
+          [0, 1, 0],
+          'ice',
+          material,
+          white,
+          center,
+          block,
+        );
+        quad(
+          [x, y0, z],
+          [x + 1, y0, z],
+          [x + 1, y0, z + 1],
+          [x, y0, z + 1],
+          [0, -1, 0],
+          'ice',
+          material,
+          white,
+          center,
+          block,
+        );
+        if (open(0, -1))
+          quad(
+            [x + 1, y0, z],
+            [x, y0, z],
+            [x, y1, z],
+            [x + 1, y1, z],
+            [0, 0, -1],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        if (open(0, 1))
+          quad(
+            [x, y0, z + 1],
+            [x + 1, y0, z + 1],
+            [x + 1, y1, z + 1],
+            [x, y1, z + 1],
+            [0, 0, 1],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        if (open(-1, 0))
+          quad(
+            [x, y0, z],
+            [x, y0, z + 1],
+            [x, y1, z + 1],
+            [x, y1, z],
+            [-1, 0, 0],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        if (open(1, 0))
+          quad(
+            [x + 1, y0, z + 1],
+            [x + 1, y0, z],
+            [x + 1, y1, z],
+            [x + 1, y1, z + 1],
+            [1, 0, 0],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        continue;
+      }
       const y = RIVER_LEVEL + 0.875;
       maxY = Math.max(maxY, y);
       quad(

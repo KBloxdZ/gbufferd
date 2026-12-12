@@ -247,7 +247,8 @@ function solidBlockAt(x, y, z) {
   if (window.wgpuEndFrames?.has(x + ',' + y + ',' + z)) return true;
   if (placedBlocks.has(voxelKey(x, y, z))) return true;
   if (removedBlocks.has(voxelKey(x, y, z))) return false;
-  if (y <= physicsColumn(x, z).height) return true;
+  const column = physicsColumn(x, z);
+  if (y <= column.height || (y === RIVER_LEVEL && column.ice)) return true;
   const cx = Math.floor(x / CHUNK_SIZE),
     cz = Math.floor(z / CHUNK_SIZE),
     key = cx + ',' + cz;
@@ -343,7 +344,7 @@ function moveCamera(now) {
   }
 }
 function mineBlock() {
-  if (GB.state.active) return;
+  if (GB.state.active || pressSpawnButton()) return;
   const cp = Math.cos(pitch),
     direction = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
     cell = cameraPosition.map(Math.floor),
@@ -517,7 +518,7 @@ function rebuildChunksAround(x, z) {
   temporalHistoryValid = false;
 }
 function placeBlock() {
-  if (pressEndButton()) return;
+  if (pressEndButton() || pressSpawnButton()) return;
   const type = HOTBAR_ITEMS[hotbarSlot]?.type;
   if (!type) return;
   if (type === 'spawn_item') {

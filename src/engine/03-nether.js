@@ -671,6 +671,8 @@ function applyOverworldPortal() {
   const put = (px, py, pz, type) => {
     const k = px + ',' + py + ',' + pz,
       chunk = Math.floor(px / CHUNK_SIZE) + ',' + Math.floor(pz / CHUNK_SIZE);
+    spawnPortalCells.set(k, type);
+    if (!spawnPortalsOpen) return;
     touch.add(chunk);
     if (type === 'nether_portal') {
       if (brokenBlocks.overworld.has(k)) return;
@@ -690,6 +692,7 @@ function applyOverworldPortal() {
     for (let y = terrainHeight(x, z0 + dz) + 1; y < base; y++) put(x, y, z0 + dz, 'obsidian');
   portalFrame(x, base, z0, put);
   applyOverworldEndPortal(touch);
+  applySpawnButton(touch);
   applySpawnSign(touch);
   return touch;
 }

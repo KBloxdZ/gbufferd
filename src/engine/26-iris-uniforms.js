@@ -350,6 +350,25 @@ function irisSelectedBlock(eye, look) {
   }
   return { currentSelectedBlockId: 0, currentSelectedBlockPos: [-256, -256, -256] };
 }
+function columnBiomeUniforms(column) {
+  const cold = column.biome === 2,
+    dry = column.biome === 1;
+  if (column.water)
+    return {
+      biome: cold ? GLSL_BIOMES.FROZEN_RIVER : 7,
+      biome_category: 13,
+      biome_precipitation: cold ? 2 : 1,
+      temperature: cold ? 0 : 0.5,
+      rainfall: 0.5,
+    };
+  return {
+    biome: dry ? GLSL_BIOMES.DESERT : cold ? GLSL_BIOMES.SNOWY_PLAINS : 4,
+    biome_category: dry ? 12 : cold ? 7 : 10,
+    biome_precipitation: dry ? 0 : cold ? 2 : 1,
+    temperature: dry ? 2 : cold ? 0 : 0.7,
+    rainfall: dry ? 0 : cold ? 0.5 : 0.8,
+  };
+}
 function irisUniformState(eye, now) {
   if (irisFrame === renderedFrameCounter) return irisFrameValues;
   irisFrame = renderedFrameCounter;
@@ -463,13 +482,7 @@ function irisUniformState(eye, now) {
     fogShape: 1,
     ...(GB.state.active
       ? GB.hooks.biomeUniforms(eye)
-      : {
-          biome: column.water ? 7 : 4,
-          biome_category: column.water ? 13 : 10,
-          biome_precipitation: 1,
-          temperature: column.water ? 0.5 : 0.7,
-          rainfall: column.water ? 0.5 : 0.8,
-        }),
+      : columnBiomeUniforms(window.wgpuDimension === 'overworld' ? column : { water: column.water })),
     seaLevel: RIVER_LEVEL,
     bedrockLevel: -64,
     heightLimit: 384,

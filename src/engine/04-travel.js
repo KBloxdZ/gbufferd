@@ -128,15 +128,7 @@ function updatePortal(now) {
     portalsReady = true;
     initNetherAssets();
     initEndAssets();
-    if (window.wgpuDimension === 'overworld') {
-      const touched = applyOverworldPortal();
-      rebuildBlockLighting();
-      rebuildSkyLighting();
-      for (const chunk of touched) {
-        const [cx, cz] = chunk.split(',').map(Number);
-        rebuildChunksAround(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8);
-      }
-    }
+    if (window.wgpuDimension === 'overworld') refreshOverworldPortals();
   }
   const feet = cameraPosition[1] - PLAYER_EYE_HEIGHT,
     x = Math.floor(cameraPosition[0]),

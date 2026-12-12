@@ -378,6 +378,10 @@ function bindPropertyUniforms(program, eye, now, engineVectors = {}) {
     context.biome_category = 10;
     context.temperature = 0.7;
     context.rainfall = 0.8;
+    if (!GB.state.active && window.wgpuDimension === 'overworld') {
+      const biome = columnBiomeUniforms(physicsColumn(Math.floor(eye[0]), Math.floor(eye[2])));
+      if (biome.biome !== 4 && biome.biome !== 7) Object.assign(context, biome);
+    }
     context.dhRenderDistance = dhActive() ? DH_DISTANCE : 0;
     context.moonPhase = WORLD_DAY % 8;
     context.heldItemId = -1;

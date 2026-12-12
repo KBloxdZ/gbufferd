@@ -15,7 +15,7 @@ function vanillaFogDistances() {
 }
 const SIGN_OAK_PNG = '@@datauri:assets/images/sign-oak.png@@',
   FONT_ASCII_PNG = '@@datauri:assets/images/font-ascii.png@@';
-const SIGN_LINES = ['Hello!', 'Welcome to', 'GBufferd', ''];
+const SIGN_LINES = ['Hello!', 'Welcome to', 'GBufferd', 'Press the button'];
 let spawnSign = null,
   signOakTexture = null,
   signFontTexture = null,
@@ -88,6 +88,7 @@ function setupSpawnSign() {
     if (
       blocks.has(cell) ||
       solidBlockAt(sx, y, sz) ||
+      spawnPortalCells.has(cell) ||
       window.wgpuEndFrames?.has(cell) ||
       window.wgpuPortals?.overworldEnd?.has(cell) ||
       window.wgpuPortals?.overworld?.has(cell)

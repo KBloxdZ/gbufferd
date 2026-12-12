@@ -262,30 +262,8 @@ function endButtonFaces(minX, maxX, minZ, maxZ) {
 }
 function pressEndButton() {
   if (GB.state.active || window.wgpuDimension !== 'end' || !endButton) return false;
-  const cp = Math.cos(pitch),
-    dir = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
-    o = cameraPosition,
-    { x, y, z } = endButton;
-  const box = endButtonBoxes(),
-    lo = [x + box[0].x0, y, z + box[0].z0],
-    hi = [x + box[0].x1, y + box[1].y1, z + box[0].z1];
-  let near = 0,
-    far = 5;
-  for (let i = 0; i < 3; i++) {
-    if (Math.abs(dir[i]) < 1e-9) {
-      if (o[i] < lo[i] || o[i] > hi[i]) return false;
-      continue;
-    }
-    let t0 = (lo[i] - o[i]) / dir[i],
-      t1 = (hi[i] - o[i]) / dir[i];
-    if (t0 > t1) [t0, t1] = [t1, t0];
-    near = Math.max(near, t0);
-    far = Math.min(far, t1);
-    if (near > far) return false;
-  }
-  for (let t = 0; t < near; t += 0.05)
-    if (solidBlockAt(Math.floor(o[0] + dir[0] * t), Math.floor(o[1] + dir[1] * t), Math.floor(o[2] + dir[2] * t)))
-      return false;
+  const { x, y, z } = endButton;
+  if (!buttonRayHit(x, y, z, endButtonBoxes())) return false;
   if (endButtonDown()) return true;
   endButton.pressedUntil = performance.now() + 1000;
   rebuildChunksAround(x, z);
@@ -371,6 +349,19 @@ function applyOverworldEndPortal(touch) {
     portal = window.wgpuPortals.overworldEnd;
   frames.clear();
   portal.clear();
+  for (let dx = -2; dx <= 2; dx++)
+    for (let dz = -2; dz <= 2; dz++) {
+      const x = cx + dx,
+        z = cz + dz,
+        ring = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+      for (let yy = terrainHeight(x, z) + 1; yy < y; yy++) spawnPortalCells.set(x + ',' + yy + ',' + z, 'stone');
+      spawnPortalCells.set(
+        x + ',' + y + ',' + z,
+        Math.abs(dx) === 2 && Math.abs(dz) === 2 ? 'air' : ring ? 'end_frame' : 'end_portal',
+      );
+      spawnPortalCells.set(x + ',' + (y + 1) + ',' + z, 'air');
+    }
+  if (!spawnPortalsOpen) return touch;
   const chunkOf = (px, pz) => Math.floor(px / CHUNK_SIZE) + ',' + Math.floor(pz / CHUNK_SIZE);
   const put = (px, py, pz, type) => {
     const k = px + ',' + py + ',' + pz,

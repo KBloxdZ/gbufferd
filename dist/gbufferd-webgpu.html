@@ -3659,9 +3659,10 @@ function renderWeather(eye, now) {
       if (!len) continue;
       let height = weatherTops.get(dx + ',' + dz);
       if (height === undefined) {
-        height = weatherTop(x, z);
+        height = biomeAt(x, z) === 1 ? null : weatherTop(x, z);
         weatherTops.set(dx + ',' + dz, height);
       }
+      if (height === null) continue;
       const minY = Math.max(by - radius, height),
         maxY = Math.max(by + radius, height);
       if (maxY === minY) continue;
@@ -4629,6 +4630,8 @@ function applyOverworldPortal() {
   const put = (px, py, pz, type) => {
     const k = px + ',' + py + ',' + pz,
       chunk = Math.floor(px / CHUNK_SIZE) + ',' + Math.floor(pz / CHUNK_SIZE);
+    spawnPortalCells.set(k, type);
+    if (!spawnPortalsOpen) return;
     touch.add(chunk);
     if (type === 'nether_portal') {
       if (brokenBlocks.overworld.has(k)) return;
@@ -4648,6 +4651,7 @@ function applyOverworldPortal() {
     for (let y = terrainHeight(x, z0 + dz) + 1; y < base; y++) put(x, y, z0 + dz, 'obsidian');
   portalFrame(x, base, z0, put);
   applyOverworldEndPortal(touch);
+  applySpawnButton(touch);
   applySpawnSign(touch);
   return touch;
 }
@@ -4801,15 +4805,7 @@ function updatePortal(now) {
     portalsReady = true;
     initNetherAssets();
     initEndAssets();
-    if (window.wgpuDimension === 'overworld') {
-      const touched = applyOverworldPortal();
-      rebuildBlockLighting();
-      rebuildSkyLighting();
-      for (const chunk of touched) {
-        const [cx, cz] = chunk.split(',').map(Number);
-        rebuildChunksAround(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8);
-      }
-    }
+    if (window.wgpuDimension === 'overworld') refreshOverworldPortals();
   }
   const feet = cameraPosition[1] - PLAYER_EYE_HEIGHT,
     x = Math.floor(cameraPosition[0]),
@@ -5166,30 +5162,8 @@ function endButtonFaces(minX, maxX, minZ, maxZ) {
 }
 function pressEndButton() {
   if (GB.state.active || window.wgpuDimension !== 'end' || !endButton) return false;
-  const cp = Math.cos(pitch),
-    dir = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
-    o = cameraPosition,
-    { x, y, z } = endButton;
-  const box = endButtonBoxes(),
-    lo = [x + box[0].x0, y, z + box[0].z0],
-    hi = [x + box[0].x1, y + box[1].y1, z + box[0].z1];
-  let near = 0,
-    far = 5;
-  for (let i = 0; i < 3; i++) {
-    if (Math.abs(dir[i]) < 1e-9) {
-      if (o[i] < lo[i] || o[i] > hi[i]) return false;
-      continue;
-    }
-    let t0 = (lo[i] - o[i]) / dir[i],
-      t1 = (hi[i] - o[i]) / dir[i];
-    if (t0 > t1) [t0, t1] = [t1, t0];
-    near = Math.max(near, t0);
-    far = Math.min(far, t1);
-    if (near > far) return false;
-  }
-  for (let t = 0; t < near; t += 0.05)
-    if (solidBlockAt(Math.floor(o[0] + dir[0] * t), Math.floor(o[1] + dir[1] * t), Math.floor(o[2] + dir[2] * t)))
-      return false;
+  const { x, y, z } = endButton;
+  if (!buttonRayHit(x, y, z, endButtonBoxes())) return false;
   if (endButtonDown()) return true;
   endButton.pressedUntil = performance.now() + 1000;
   rebuildChunksAround(x, z);
@@ -5275,6 +5249,19 @@ function applyOverworldEndPortal(touch) {
     portal = window.wgpuPortals.overworldEnd;
   frames.clear();
   portal.clear();
+  for (let dx = -2; dx <= 2; dx++)
+    for (let dz = -2; dz <= 2; dz++) {
+      const x = cx + dx,
+        z = cz + dz,
+        ring = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+      for (let yy = terrainHeight(x, z) + 1; yy < y; yy++) spawnPortalCells.set(x + ',' + yy + ',' + z, 'stone');
+      spawnPortalCells.set(
+        x + ',' + y + ',' + z,
+        Math.abs(dx) === 2 && Math.abs(dz) === 2 ? 'air' : ring ? 'end_frame' : 'end_portal',
+      );
+      spawnPortalCells.set(x + ',' + (y + 1) + ',' + z, 'air');
+    }
+  if (!spawnPortalsOpen) return touch;
   const chunkOf = (px, pz) => Math.floor(px / CHUNK_SIZE) + ',' + Math.floor(pz / CHUNK_SIZE);
   const put = (px, py, pz, type) => {
     const k = px + ',' + py + ',' + pz,
@@ -5652,7 +5639,7 @@ function vanillaFogDistances() {
 }
 const SIGN_OAK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgBAMAAABQs2O3AAAALVBMVEUAAADCnWK5mmC4lF+vj1WfhE2YeEmWdEGRcUJ+Yjd0WjZnUCxfSitMPSY4KxifZRaGAAAAAXRSTlMAQObYZgAAAStJREFUeNq10cFpwzAUgGGv8BBe4CEPYKwM0PiJnJtEeIfiewndwCS9BuEFSpB8N1ogZKrayksDOcinPgwfwj+WhbJMQA0A9PZq9pgv2/ejPYdXM55yiwUibXFW0K58hxyiHNRy3+zXKNezdaVq9ZADs6YNSm2iarKmTRXlINiDtfZs7d1+WocQ5aBEwmkKnAVYlYIAohwoRG20biSrqorlQJAxRKbAuyvxJwfhfODtZ/swrcMY5SCf9y/w/uQC8lKsIMoBodFbKSmqFFFl9C7Kgd7LBrUxT1VTRTkYrf082GlmxxDGfmSfl5WlR0D6/dANP+mgXQy8TwbeuSH9Bde6ZHDy7SkZHG9dlwy66+WYDC5XtxDcXPof3OD8QvAxpE/x3aaDzh999q/zCyWpmW0Fq3LaAAAAAElFTkSuQmCC',
   FONT_ASCII_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQMAAAD58POIAAAABlBMVEX///////9VfPVsAAAAAXRSTlMAQObYZgAAAtJJREFUeNrtk6GPG1cQxj90eqBSnoIWVPKoCgg02qtK7oECwyXlBgcMH+vCAQWjolWRoVUVWEUGBQUBgYaBkUL2L4gWXQZEt5l5jq3bVZILDMjn2efVb3+aefukxffMwruGhJh4B0sooO0aTikRgGgAypHAtLuAJtPGABQKKkZIBwduJFiaYdUhpTNg2JQNiP2WeboDWDLlXOlSc/YRnCFrkeecRAQgJMGWQlgNHESYk1LAnpZLCUPMLcCIEUdKQYOQBJ9JBCER80kiQJqArJpDtllr5gim2TY8eciDait9EBbJaMXCzJJCx6+Pgj90YOn7rabQ834v+E/MNKEYshX8cwGlh+CFWAqQE2DxKZylz6JlCmax562KR3vuCfAOZEvTBE7UmGE9HBBFAwKwSCgGERPhDJq9UOJYQCdi4LUQfwQbyeRdSPvQA/MoGIyAJZgDs6PkoKw4AeRD3thuDxw6fjVkIBxlK0mOHHa8FwFaYVF/9/DyBMTCyfGOpRhDbttyXJ15+XIKQMYlCSXEfDsBidMWOGwObS8eNQDguD1y8vOQyEzwqZwN7EnoZAwth2QH1LTpBDjwQC21EpSYC7js5NvNEogTsAKeT0ACCJ7Jwc6NLwMFdgDmUsl6jWlih5Jn3Xngx5vVCqfkdWmJ7hlwSXhoDIOD0uPx/PTbm6qqaqCurSpA/v19CoqhNfSuvr+r1Y23xaiu6qurs6F6d2/G3f296rlHbVUDqNyYAO8xBZUVnKD8PgsW9fXNu/F6fDdejOUSsAIW4+h1fWOPi4HiVKWBL4+DUpVdhkcMT8ZPAKvFwv4mRvXAGMfxZrG4GUe17QxPfEjtl7/EV4Jpfvl5Bn5NM/Anz8BfOgN/82M9/i9T5qEUf4jAGvjRF7wnoqeRbjsg9p0C0JieRmwddKQnI0bFujKQ9NQjRtyiQtcNbqC4WwAN4Iaqxg6eJc6JDz6OD74blGMNvZoZAAAAAElFTkSuQmCC';
-const SIGN_LINES = ['Hello!', 'Welcome to', 'GBufferd', ''];
+const SIGN_LINES = ['Hello!', 'Welcome to', 'GBufferd', 'Press the button'];
 let spawnSign = null,
   signOakTexture = null,
   signFontTexture = null,
@@ -5725,6 +5712,7 @@ function setupSpawnSign() {
     if (
       blocks.has(cell) ||
       solidBlockAt(sx, y, sz) ||
+      spawnPortalCells.has(cell) ||
       window.wgpuEndFrames?.has(cell) ||
       window.wgpuPortals?.overworldEnd?.has(cell) ||
       window.wgpuPortals?.overworld?.has(cell)
@@ -7434,6 +7422,390 @@ async function startBufferRecording(seconds = 8, onProgress = () => {}) {
   bufferRecorderStage = 'idle';
   return { blob, files: written, frames: r.frames };
 }
+// the spawn portals stay hidden til u press the red button, then they pop in with a pile of particles so it feels like smth actualy happend
+let spawnPortalsOpen = /[?&]portals(?:[=&]|$)/.test(location.search),
+  spawnButton = null,
+  spawnButtonTextures = null,
+  spawnButtonLoading = false,
+  spawnParticles = [],
+  spawnParticleClock = null;
+const spawnPortalCells = new Map(),
+  spawnButtonMeshes = {};
+const SPAWN_PARTICLE_COLORS = {
+  obsidian: [0.36, 0.16, 0.62],
+  nether_portal: [0.66, 0.28, 1],
+  end_frame: [0.86, 0.95, 0.62],
+  end_portal: [0.22, 0.92, 0.78],
+  stone: [0.72, 0.72, 0.72],
+};
+function buttonRayHit(x, y, z, boxes) {
+  const cp = Math.cos(pitch),
+    dir = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
+    o = cameraPosition;
+  const lo = [x + boxes[0].x0, y, z + boxes[0].z0],
+    hi = [x + boxes[0].x1, y + boxes[1].y1, z + boxes[0].z1];
+  let near = 0,
+    far = 5;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(dir[i]) < 1e-9) {
+      if (o[i] < lo[i] || o[i] > hi[i]) return false;
+      continue;
+    }
+    let t0 = (lo[i] - o[i]) / dir[i],
+      t1 = (hi[i] - o[i]) / dir[i];
+    if (t0 > t1) [t0, t1] = [t1, t0];
+    near = Math.max(near, t0);
+    far = Math.min(far, t1);
+    if (near > far) return false;
+  }
+  for (let t = 0; t < near; t += 0.05)
+    if (solidBlockAt(Math.floor(o[0] + dir[0] * t), Math.floor(o[1] + dir[1] * t), Math.floor(o[2] + dir[2] * t)))
+      return false;
+  return true;
+}
+function spawnButtonBoxes(pressed) {
+  const p = 1 / 16;
+  return [
+    { x0: 3 * p, y0: 0, z0: 3 * p, x1: 13 * p, y1: p, z1: 13 * p, type: 'base' },
+    { x0: 5 * p, y0: p, z0: 5 * p, x1: 11 * p, y1: (pressed ? 2 : 5) * p, z1: 11 * p, type: 'button' },
+  ];
+}
+function setupSpawnButton() {
+  if (spawnButton) return spawnButton;
+  const nearPortal = (x, z) => {
+    for (const k of spawnPortalCells.keys()) {
+      const parts = k.split(',');
+      if (Math.abs(+parts[0] - x) <= 1 && Math.abs(+parts[2] - z) <= 1) return true;
+    }
+    return false;
+  };
+  const fits = (x, z) => {
+    if (x === SPAWN_X && z === SPAWN_Z) return null;
+    const column = physicsColumn(x, z);
+    if (column.water || column.slope > 1 || nearPortal(x, z)) return null;
+    const y = column.height + 1;
+    if (solidBlockAt(x, y, z) || solidBlockAt(x, y + 1, z)) return null;
+    return { x, y, z };
+  };
+  const sx = SPAWN_X - 2,
+    sz = SPAWN_Z - 2;
+  for (let r = 0; r <= 5 && !spawnButton; r++)
+    for (let dx = -r; dx <= r && !spawnButton; dx++)
+      for (let dz = -r; dz <= r && !spawnButton; dz++)
+        if (Math.max(Math.abs(dx), Math.abs(dz)) === r) spawnButton = fits(sx + dx, sz + dz);
+  return (spawnButton ??= { x: sx, y: terrainHeight(sx, sz) + 1, z: sz });
+}
+function applySpawnButton(touch) {
+  const button = setupSpawnButton(),
+    k = button.x + ',' + button.y + ',' + button.z,
+    chunk = Math.floor(button.x / CHUNK_SIZE) + ',' + Math.floor(button.z / CHUNK_SIZE);
+  touch.add(chunk);
+  removedBlocks.add(k);
+  if (!removedByChunk.has(chunk)) removedByChunk.set(chunk, new Set());
+  removedByChunk.get(chunk).add(k);
+}
+function refreshOverworldPortals() {
+  const touched = applyOverworldPortal();
+  rebuildBlockLighting();
+  rebuildSkyLighting();
+  for (const chunk of touched) {
+    const [cx, cz] = chunk.split(',').map(Number);
+    rebuildChunksAround(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8);
+  }
+}
+function spawnButtonDown() {
+  return !!spawnButton && spawnButton.pressedUntil > performance.now();
+}
+function pressSpawnButton() {
+  if (GB.state.active || sceneVoid() || window.wgpuDimension !== 'overworld' || !spawnButton) return false;
+  const { x, y, z } = spawnButton;
+  if (!buttonRayHit(x, y, z, spawnButtonBoxes(false))) return false;
+  if (spawnButtonDown()) return true;
+  spawnButton.pressedUntil = performance.now() + 1000;
+  if (!spawnPortalsOpen) {
+    spawnPortalsOpen = true;
+    refreshOverworldPortals();
+    burstSpawnPortals();
+    window.dispatchEvent(new CustomEvent('wgpuSpawnPortals', { detail: { x, y, z } }));
+  }
+  return true;
+}
+function burstSpawnPortals() {
+  const start = performance.now() / 1000,
+    r = Math.random;
+  let minY = Infinity;
+  for (const [k, kind] of spawnPortalCells) if (kind !== 'air') minY = Math.min(minY, +k.split(',')[1]);
+  for (const [k, kind] of spawnPortalCells) {
+    const color = SPAWN_PARTICLE_COLORS[kind];
+    if (!color) continue;
+    const [x, y, z] = k.split(',').map(Number),
+      delay = (y - minY) * 0.08;
+    for (let i = 0; i < 3; i++)
+      spawnParticles.push({
+        puff: true,
+        x: x + r(),
+        y: y + r(),
+        z: z + r(),
+        vx: 0,
+        vy: 0.7,
+        vz: 0,
+        born: start + delay + r() * 0.2,
+        life: 0.5 + r() * 0.5,
+        size: 0.45 + r() * 0.35,
+        color,
+      });
+    for (let i = 0; i < 7; i++) {
+      const angle = r() * Math.PI * 2,
+        speed = 1 + r() * 3;
+      spawnParticles.push({
+        x: x + 0.5,
+        y: y + 0.5,
+        z: z + 0.5,
+        vx: Math.cos(angle) * speed,
+        vy: 2.5 + r() * 4.5,
+        vz: Math.sin(angle) * speed,
+        born: start + delay + r() * 0.3,
+        life: 1.1 + r() * 1.4,
+        size: 0.05 + r() * 0.06,
+        color: r() < 0.25 ? [1, 0.85, 0.35] : color,
+      });
+    }
+  }
+  const b = spawnButton;
+  if (b)
+    for (let i = 0; i < 48; i++) {
+      const angle = (i / 48) * Math.PI * 2;
+      spawnParticles.push({
+        x: b.x + 0.5,
+        y: b.y + 0.2,
+        z: b.z + 0.5,
+        vx: Math.cos(angle) * 4,
+        vy: 1.5 + r(),
+        vz: Math.sin(angle) * 4,
+        born: start,
+        life: 0.8 + r() * 0.5,
+        size: 0.06 + r() * 0.04,
+        color: [1, 0.25 + r() * 0.2, 0.2],
+      });
+    }
+}
+function updateSpawnParticles(time) {
+  const dt = spawnParticleClock === null ? 0 : Math.min(0.1, Math.max(0, time - spawnParticleClock));
+  spawnParticleClock = time;
+  spawnParticles = spawnParticles.filter(p => time < p.born + p.life);
+  for (const p of spawnParticles) {
+    if (time < p.born) continue;
+    if (!p.puff) {
+      p.vy -= 9 * dt;
+      const drag = Math.pow(0.35, dt);
+      p.vx *= drag;
+      p.vz *= drag;
+      if (p.vy < 0 && solidBlockAt(Math.floor(p.x), Math.floor(p.y + p.vy * dt), Math.floor(p.z))) {
+        p.vy *= -0.3;
+        p.vx *= 0.5;
+        p.vz *= 0.5;
+      }
+    }
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.z += p.vz * dt;
+  }
+}
+function loadSpawnButtonTextures() {
+  if (spawnButtonLoading) return;
+  spawnButtonLoading = true;
+  Promise.all([END_VANILLA_TEXTURES.end_button.src, END_VANILLA_TEXTURES.end_button_base.src].map(loadImage)).then(
+    ([button, base]) => {
+      const tex = image => textureFromImage(image, gl.RGBA8, gl.RGBA, gl.NEAREST, gl.NEAREST);
+      spawnButtonTextures = { button: tex(button), base: tex(base) };
+    },
+  );
+}
+function spawnButtonVertices(button, light) {
+  const parts = { base: [[], []], button: [[], []] },
+    { x, y, z } = button;
+  for (const b of spawnButtonBoxes(spawnButtonDown())) {
+    const [v, idx] = parts[b.type],
+      X0 = x + b.x0,
+      Y0 = y + b.y0,
+      Z0 = z + b.z0,
+      X1 = x + b.x1,
+      Y1 = y + b.y1,
+      Z1 = z + b.z1;
+    const face = (p, n, u0, v0, u1, v1, shade) =>
+      dragonQuad(
+        v,
+        idx,
+        p,
+        n,
+        [
+          [u0, v1],
+          [u1, v1],
+          [u1, v0],
+          [u0, v0],
+        ],
+        [[shade, shade, shade, 1]],
+        light,
+      );
+    face(
+      [
+        [X0, Y1, Z1],
+        [X1, Y1, Z1],
+        [X1, Y1, Z0],
+        [X0, Y1, Z0],
+      ],
+      [0, 1, 0],
+      b.x0,
+      b.z0,
+      b.x1,
+      b.z1,
+      1,
+    );
+    const v0 = 1 - b.y1,
+      v1 = 1 - b.y0;
+    face(
+      [
+        [X1, Y0, Z0],
+        [X0, Y0, Z0],
+        [X0, Y1, Z0],
+        [X1, Y1, Z0],
+      ],
+      [0, 0, -1],
+      b.x0,
+      v0,
+      b.x1,
+      v1,
+      0.8,
+    );
+    face(
+      [
+        [X0, Y0, Z1],
+        [X1, Y0, Z1],
+        [X1, Y1, Z1],
+        [X0, Y1, Z1],
+      ],
+      [0, 0, 1],
+      b.x0,
+      v0,
+      b.x1,
+      v1,
+      0.8,
+    );
+    face(
+      [
+        [X0, Y0, Z0],
+        [X0, Y0, Z1],
+        [X0, Y1, Z1],
+        [X0, Y1, Z0],
+      ],
+      [-1, 0, 0],
+      b.z0,
+      v0,
+      b.z1,
+      v1,
+      0.6,
+    );
+    face(
+      [
+        [X1, Y0, Z1],
+        [X1, Y0, Z0],
+        [X1, Y1, Z0],
+        [X1, Y1, Z1],
+      ],
+      [1, 0, 0],
+      b.z0,
+      v0,
+      b.z1,
+      v1,
+      0.6,
+    );
+  }
+  return parts;
+}
+function spawnParticleVertices(time) {
+  const V = cameraViewMatrix,
+    right = [V[0], V[4], V[8]],
+    up = [V[1], V[5], V[9]],
+    puffs = [[], []],
+    sparks = [[], []];
+  for (const p of spawnParticles) {
+    if (time < p.born) continue;
+    const age = (time - p.born) / p.life,
+      s = p.puff ? p.size : p.size * (1 - age * 0.7),
+      [v, idx] = p.puff ? puffs : sparks;
+    const corner = (a, b) => [
+      p.x + right[0] * a * s + up[0] * b * s,
+      p.y + right[1] * a * s + up[1] * b * s,
+      p.z + right[2] * a * s + up[2] * b * s,
+    ];
+    const sprite = Math.min(15, Math.floor(age * 16)),
+      u0 = p.puff ? sprite / 16 : 0,
+      u1 = p.puff ? (sprite + 1) / 16 : 1;
+    dragonQuad(
+      v,
+      idx,
+      [corner(1, -1), corner(1, 1), corner(-1, 1), corner(-1, -1)],
+      [0, 1, 0],
+      [
+        [u1, 1],
+        [u1, 0],
+        [u0, 0],
+        [u0, 1],
+      ],
+      [[...p.color, 1]],
+      [248, 248],
+    );
+  }
+  return { puffs, sparks };
+}
+function renderSpawnButton(eye, now) {
+  if (GB.state.active || sceneVoid() || window.wgpuDimension !== 'overworld' || !spawnButton) return;
+  if (!spawnButtonTextures) {
+    loadSpawnButtonTextures();
+    return;
+  }
+  const vanilla = window.wgpuPackBlockProgram === false,
+    b = spawnButton,
+    block = blockLightLevels.get(b.x + ',' + b.y + ',' + b.z) || 0,
+    sky = skyLightAt(b.x, b.y, b.z) ?? 15,
+    parts = spawnButtonVertices(b, [block * 16 + 8, sky * 16 + 8]);
+  for (const type of ['base', 'button']) {
+    const [v, idx] = parts[type];
+    spawnButtonMeshes[type] = uploadVanillaSkyMesh(v, idx, spawnButtonMeshes[type]);
+    dragonDraw(
+      {
+        vanilla,
+        name: 'gbuffers_block',
+        mode: 0,
+        mesh: spawnButtonMeshes[type],
+        texture: spawnButtonTextures[type],
+        stage: 12,
+      },
+      eye,
+      now,
+    );
+  }
+  const time = performance.now() / 1000;
+  updateSpawnParticles(time);
+  if (!spawnParticles.length) return;
+  if (!dragonTextures) {
+    loadDragonTextures();
+    return;
+  }
+  const { puffs, sparks } = spawnParticleVertices(time);
+  for (const [name, [v, idx], texture] of [
+    ['puffs', puffs, dragonTextures.explosion],
+    ['sparks', sparks, whiteTexture],
+  ]) {
+    if (!idx.length) continue;
+    spawnButtonMeshes[name] = uploadVanillaSkyMesh(v, idx, spawnButtonMeshes[name]);
+    dragonDraw(
+      { vanilla, name: 'gbuffers_particles', mode: 0, mesh: spawnButtonMeshes[name], texture, stage: 19 },
+      eye,
+      now,
+    );
+  }
+}
 GB.bufferRecorder = {
   start: startBufferRecording,
   get running() {
@@ -7573,6 +7945,14 @@ const VANILLA_TEXTURES = {
   sand: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAElBMVEXt68vn5Lvj27Daz6PVxJbRuopf1Q47AAAAZklEQVR42gVAwQ3CMBCzQPyRukEcBqjP/dNzWAC6/ywIm0y2GrH72h47eJ1VdqDpOdqF3FuqCK7BzApOv7N+Nlyx126E+nQYbKl1uCYOWcVLWMWMlSDdfnIJ5EtSBdKN5LdADrnIP0wTGY7btIheAAAAAElFTkSuQmCC',
   grass_block_snow: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAM1BMVEX////3/v7w/f3X7++y1dW4hXC5hVyHh4d+iWmVbF2WbEpsbH5sbGx4VU10WER5VTpZPSlUgl/aAAAAg0lEQVR42i1NgRYDIQgyK69za/j/P7tBOzQUebzMhWZEEzuLG/fG6ZLuUgK1cOw/vnJs9NG9uzm5U9geqxODXfca02bt1deerzXvzTIgIhPIOpwmZhWkOYwWZ0GIQPKgGVkRDF2wE6TzTubYJtYFT0gRfCA7isk0bShS4PlWZ1wg6dUP3kwJQHiie3UAAAAASUVORK5CYII=',
   water_still: 'data:image/png;base64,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',
+  sandstone: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAFVBMVEXa0qPn5LvVxJbt68vj27DGrnHRuooiBIGYAAAAbUlEQVR42jWOwQ3DABCD8NVm/5GrVCkSvOHzkE9eSuEe4IA7tk3/2chskvg4A3JcbAEBoq0rpQsAuk04NwCyJp5Ph8wCtZQMt4OwcUChvYCJLQgwZ7i4TsSEcQC7UtMa4Co5sL2ZvjOA2vy80y9zJwLTn/CcxwAAAABJRU5ErkJggg==',
+  sandstone_top: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAD1BMVEXf1Kfn5Lvj27Daz6PVxJYX4wRHAAAAYElEQVR42gXBAQ3DMBAEwdV9AVRGcL4vAMsOgCjlzykzPExYKYTSrSbbk7rFN0jyIqknaSC/vceBcsphceFUq6hb4+CD76SSIme242Dnkmxa/U+NQ3aIZRgrCuGjbWb8AoJoDNxmK/ypAAAAAElFTkSuQmCC',
+  sandstone_bottom: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAElBMVEXn5Lvj27Da0qPVxJbRuorGrnFYi43YAAAAdUlEQVR42gVAQRaCIBD9ER0ApL1+hgNotYfJ2afC/a/SwxW0cdaAlTYoxwSVkPoob5TGrWL/QXL2gULMe7AYnw4UG5rtBOcD3waD9sgU4wN20Y3MBcvkBC0KWKxmf3RodefGsiLdkuOqd0j41DQ6wb355l/2BylqFV556eO4AAAAAElFTkSuQmCC',
+  cactus_side: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAG1BMVEUAAAC6v5Wfp21kmDJbjCtSfSZJcSJCZSA5WBr/g0faAAAAAXRSTlMAQObYZgAAAGZJREFUeNoFwYFNxEAAAzAnoJb9p+W5qsGOn2fpXvl+1q/fWpIjmH00B7fw4tZdM8YTmWKbyZWIMglgHw3CC3PrMBoGJTIJkykxBlDDmSFOiriAuNYcYJuhuywQoDCJ/QXKjMSd4R9osTglqa78QgAAAABJRU5ErkJggg==',
+  cactus_top: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAG1BMVEUAAAC6v5Wfp21kmDJbjCtSfSZCZSBBZB45WBq5uCNzAAAAAXRSTlMAQObYZgAAAGVJREFUeNpljzESxDAMAm2zcPr/i28cO2pCQYFmGTG+qiSVrG1VY4zYjq9OwAqIgHMCmSmsE1SMhJgvshBIohHJ1qMOpiUkunRr4nVKbe69/5BBMo3gBYRGnG2/i1Q943LGfcf/Aet7A6YUhfgnAAAAAElFTkSuQmCC',
+  cactus_bottom: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAFVBMVEUAAADR03rKzHCgv2SNsEsNYRgJQhDIW6RSAAAAAXRSTlMAQObYZgAAAFpJREFUeNoFwYENwzAMAzDK9fb/vQUSlQQAEP8iFPGuHlRQP0szirhqkauIuYwkAMooZJ5QMajmnikYqUJVGKDPFGqU6LkSGBKRABY3KeKEFdoCjWVLCgIAgA9VGSoqh4xiigAAAABJRU5ErkJggg==',
+  dead_bush: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAD1BMVEUAAACxejaUZChnUCxRPSQaPMjBAAAAAXRSTlMAQObYZgAAAEpJREFUeNoFwQEBADAMwyC+xr/mAwAE4MACcJgBsOMKADtLAOxdAFR2OxRoc292AbR73QDQ7gIA3QGgcQsAbRsAWJsNAK0FABXwAXYKAPER7urSAAAAAElFTkSuQmCC',
+  ice: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAElBMVEWSuf6hw/+81P/I3P+Grv2Ms/45lChYAAAABnRSTlO+vr6+vr6FYzTvAAAAW0lEQVR42gXBgQHAMAzDINJZ/788sI13qLtj4w7lNAsopw2hkloUaVuFQm0LdxZlxR22CnHvZAWre8cEtt13bHC2OWxxp81B445tQeE7bUHBaRtHuY9tvKO6dz8n3wIctbKCrAAAAABJRU5ErkJggg==',
 };
 const ATLAS_SLOTS = {
   dirt: [0, 0],
@@ -7606,6 +7986,14 @@ const ATLAS_SLOTS = {
   glowstone: [4, 3],
   sea_lantern: [5, 3],
   gold_block: [6, 3],
+  sandstone: [0, 6],
+  sandstone_top: [1, 6],
+  sandstone_bottom: [2, 6],
+  cactus_side: [3, 6],
+  cactus_top: [4, 6],
+  cactus_bottom: [5, 6],
+  dead_bush: [6, 6],
+  ice: [7, 6],
 };
 const ATLAS_CELL = 32,
   ATLAS_PADDING = 8,
@@ -18093,6 +18481,12 @@ function terrainHeight(x, z) {
   const bank = smoothRange(river.width + 2, river.width + 42, river.distance);
   return Math.floor(bed * (1 - bank) + natural * bank);
 }
+function biomeAt(x, z) {
+  const away = smoothRange(300, 560, Math.hypot(x - SPAWN_X, z - SPAWN_Z));
+  if (away <= 0) return 0;
+  const t = (fractalNoise(x + 2711, z - 1913, 1400, 0x3b10e, 2) + gradientNoise(x, z, 19, 0x5e3a) * 0.05) * away;
+  return t > 0.17 ? 1 : t < -0.17 ? 2 : 0;
+}
 function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
   if (sceneVoid())
     return {
@@ -18105,7 +18499,8 @@ function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
       scene: true,
       dirtDepth: sceneWorldNow()?.dirtDepth ?? 3,
     };
-  const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3));
+  const forest = smoothRange(-0.25, 0.4, fractalNoise(x + 600, z - 120, 95, 0x294df, 3)),
+    biome = biomeAt(x, z);
   const snowLine = 142 + gradientNoise(x, z, 42, 0x2857) * 12;
   const exposed = height > 112 && (slope >= 3 || height > 132 + gradientNoise(x, z, 28, 0x72f1) * 10);
   const river = riverColumn(x, z),
@@ -18115,12 +18510,18 @@ function terrainColumn(x, z, height = terrainHeight(x, z), slope = 0) {
     ? fractalNoise(x, z, 14, 0x28a, 2) > 0.06
       ? 'gravel'
       : 'sand'
-    : height > snowLine && slope < 6
-      ? 'snow'
-      : exposed
-        ? 'stone'
-        : 'grass';
-  return { height, slope, forest, surface, water, alpine: height > 106 };
+    : biome === 1
+      ? exposed
+        ? 'sandstone'
+        : 'sand'
+      : height > snowLine && slope < 6
+        ? 'snow'
+        : exposed
+          ? 'stone'
+          : biome === 2
+            ? 'snowy_grass'
+            : 'grass';
+  return { height, slope, forest, surface, water, ice: water && biome === 2, biome, alpine: height > 106 };
 }
 function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
   const blocks = new Map(),
@@ -18135,8 +18536,14 @@ function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
         const x = cx * CHUNK_SIZE + (slot % 2) * 8 + 2 + Math.floor(hashNoise(cx, cz, 0x7135 + slot) * 4);
         const z = cz * CHUNK_SIZE + Math.floor(slot / 2) * 8 + 2 + Math.floor(hashNoise(cz, cx, 0x291d + slot) * 4);
         const col = columnAt(x, z);
+        if (col.biome === 1 && col.surface === 'sand' && !col.scene && col.slope <= 1) {
+          if (hashNoise(x, z, 0x4f1bb) > 0.24 || Math.hypot(x - SPAWN_X, z - SPAWN_Z) < 4) continue;
+          const tall = 1 + Math.floor(hashNoise(x, z, 0x93e5) * 3);
+          for (let y = 1; y <= tall; y++) blocks.set(key(x, col.height + y, z), 'cactus');
+          continue;
+        }
         if (
-          col.surface !== 'grass' ||
+          (col.surface !== 'grass' && col.surface !== 'snowy_grass') ||
           col.scene ||
           col.height > 133 ||
           col.slope > 3 ||
@@ -18144,7 +18551,7 @@ function buildTreeBlocks(centerChunkX, centerChunkZ, radius = 1, columnAt) {
         )
           continue;
         if (Math.hypot(x - SPAWN_X, z - SPAWN_Z) < 4) continue;
-        const species = col.alpine ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak';
+        const species = col.alpine || col.biome === 2 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak';
         const trunkHeight =
           (species === 'spruce' ? 8 : species === 'birch' ? 6 : 4) + Math.floor(hashNoise(x, z, 0x93e5) * 3);
         const base = col.height + 1,
@@ -18315,6 +18722,25 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
         : face === 'bottom'
           ? ['dirt', packBlockId('dirt', 10128), white]
           : ['grass_side', packBlockId('grass', 10132), white];
+    if (type === 'snowy_grass')
+      return face === 'top'
+        ? ['snow', packBlockId('snowy_grass', 10380), white]
+        : face === 'bottom'
+          ? ['dirt', packBlockId('dirt', 10128), white]
+          : ['grass_block_snow', packBlockId('snowy_grass', 10380), white];
+    if (type === 'sandstone' || type === 'cactus')
+      return [
+        face === 'top'
+          ? type + '_top'
+          : face === 'bottom'
+            ? type + '_bottom'
+            : type === 'cactus'
+              ? 'cactus_side'
+              : type,
+        packBlockId(type, type === 'cactus' ? 10009 : 10232),
+        white,
+      ];
+    if (type === 'ice') return ['ice', packBlockId('ice', 10080), white];
     if (type === 'dirt') return ['dirt', packBlockId('dirt', 10128), white];
     if (type === 'stone') return ['stone', packBlockId('stone', 10080), white];
     if (type === 'sand') return [type, packBlockId('sand', 10232), white];
@@ -18338,13 +18764,14 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
   };
   const terrainType = (x, y, z) => {
     const col = columnAt(x, z);
-    return y > col.height
-      ? null
-      : y === col.height
-        ? col.surface
-        : y >= col.height - (col.dirtDepth ?? 3) && col.surface === 'grass'
-          ? 'dirt'
-          : 'stone';
+    if (y > col.height) return null;
+    if (y === col.height) return col.surface;
+    const depth = col.height - y;
+    if (col.surface === 'grass' || col.surface === 'snowy_grass')
+      return depth <= (col.dirtDepth ?? 3) ? 'dirt' : 'stone';
+    if (col.biome === 1 && (col.surface === 'sand' || col.surface === 'sandstone'))
+      return depth <= 3 && col.surface === 'sand' ? 'sand' : depth <= 8 ? 'sandstone' : 'stone';
+    return 'stone';
   };
   const blockTypes = new Map();
   const blockTypeAt = (x, y, z) => {
@@ -18527,7 +18954,11 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       [1, 1],
       [0, 1],
     ];
-    const faceIndices = plant ? plantIndices : texture.endsWith('_leaves') ? cutoutIndices : indices;
+    const faceIndices = plant
+      ? plantIndices
+      : texture.endsWith('_leaves') || texture.startsWith('cactus')
+        ? cutoutIndices
+        : indices;
     vertexRenderType = texture === 'water_still' ? 1 : -1;
     const base = vertexFloats / stride,
       mid = atlasMid(texture),
@@ -18591,6 +19022,7 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
     type = placed || type;
     if (!type || (removedLocal.has(blockKey) && !placed) || emittedFaces.has(faceKey)) return;
     emittedFaces.add(faceKey);
+    const inset = type === 'cactus' ? 1 / 16 : 0;
     const x1 = x + 1,
       y1 = y + 1,
       z1 = z + 1,
@@ -18601,13 +19033,19 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       quad([x, y1, z], [x, y1, z1], [x1, y1, z1], [x1, y1, z], n, texture, material, color, center, block);
     else if (face === 'bottom')
       quad([x, y, z], [x1, y, z], [x1, y, z1], [x, y, z1], n, texture, material, color, center, block);
-    else if (face === 'north')
-      quad([x1, y, z], [x, y, z], [x, y1, z], [x1, y1, z], n, texture, material, color, center, block);
-    else if (face === 'south')
-      quad([x, y, z1], [x1, y, z1], [x1, y1, z1], [x, y1, z1], n, texture, material, color, center, block);
-    else if (face === 'west')
-      quad([x, y, z], [x, y, z1], [x, y1, z1], [x, y1, z], n, texture, material, color, center, block);
-    else quad([x1, y, z1], [x1, y, z], [x1, y1, z], [x1, y1, z1], n, texture, material, color, center, block);
+    else if (face === 'north') {
+      const zn = z + inset;
+      quad([x1, y, zn], [x, y, zn], [x, y1, zn], [x1, y1, zn], n, texture, material, color, center, block);
+    } else if (face === 'south') {
+      const zs = z1 - inset;
+      quad([x, y, zs], [x1, y, zs], [x1, y1, zs], [x, y1, zs], n, texture, material, color, center, block);
+    } else if (face === 'west') {
+      const xw = x + inset;
+      quad([xw, y, z], [xw, y, z1], [xw, y1, z1], [xw, y1, z], n, texture, material, color, center, block);
+    } else {
+      const xe = x1 - inset;
+      quad([xe, y, z1], [xe, y, z], [xe, y1, z], [xe, y1, z1], n, texture, material, color, center, block);
+    }
   };
   const plant = (x, y, z, texture, material, tint) => {
     if (
@@ -18671,14 +19109,20 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       if (col.surface === 'void') continue;
       minY = Math.min(minY, height);
       maxY = Math.max(maxY, height + 2);
-      if (!treeLocal.has(localKey(x, height + 1, z))) emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
+      const above = treeLocal.get(localKey(x, height + 1, z));
+      if (!above || above === 'cactus') emitFace(x, height, z, col.surface, 'top', [0, 1, 0]);
       for (const [face, dx, dy, dz] of sides) {
         const neighborHeight = heightAt(x + dx, z + dz);
         minY = Math.min(minY, neighborHeight);
         for (let y = neighborHeight + 1; y <= height; y++)
           if (!treeLocal.has(localKey(x + dx, y, z + dz))) emitFace(x, y, z, terrainType(x, y, z), face, [dx, dy, dz]);
       }
-      if (col.surface !== 'grass' || col.scene || treeLocal.has(localKey(x, height + 1, z))) continue;
+      if (col.biome === 1 && col.surface === 'sand' && !col.scene && !above && hashNoise(x, z, 0x958c) < 0.014) {
+        plant(x, height + 1, z, 'dead_bush', packBlockId('dead_bush', 10005), white);
+        plantCount++;
+        continue;
+      }
+      if (col.surface !== 'grass' || col.scene || above) continue;
       const coverage = 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392)),
         chance = hashNoise(x, z, 0x958c);
       if (chance > coverage) continue;
@@ -18781,7 +19225,97 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
   for (let z = minZ; z <= maxZ; z++) {
     yield;
     for (let x = minX; x <= maxX; x++) {
-      if (!columnAt(x, z).water) continue;
+      const col = columnAt(x, z);
+      if (!col.water) continue;
+      if (col.ice) {
+        const y0 = RIVER_LEVEL,
+          y1 = RIVER_LEVEL + 1,
+          material = packBlockId('ice', 10080),
+          center = [x + 0.5, y0 + 0.5, z + 0.5],
+          block = [x, y0, z],
+          open = (dx, dz) => {
+            const next = columnAt(x + dx, z + dz);
+            return !next.ice && next.height < y0;
+          };
+        maxY = Math.max(maxY, y1);
+        quad(
+          [x, y1, z],
+          [x, y1, z + 1],
+          [x + 1, y1, z + 1],
+          [x + 1, y1, z],
+          [0, 1, 0],
+          'ice',
+          material,
+          white,
+          center,
+          block,
+        );
+        quad(
+          [x, y0, z],
+          [x + 1, y0, z],
+          [x + 1, y0, z + 1],
+          [x, y0, z + 1],
+          [0, -1, 0],
+          'ice',
+          material,
+          white,
+          center,
+          block,
+        );
+        if (open(0, -1))
+          quad(
+            [x + 1, y0, z],
+            [x, y0, z],
+            [x, y1, z],
+            [x + 1, y1, z],
+            [0, 0, -1],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        if (open(0, 1))
+          quad(
+            [x, y0, z + 1],
+            [x + 1, y0, z + 1],
+            [x + 1, y1, z + 1],
+            [x, y1, z + 1],
+            [0, 0, 1],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        if (open(-1, 0))
+          quad(
+            [x, y0, z],
+            [x, y0, z + 1],
+            [x, y1, z + 1],
+            [x, y1, z],
+            [-1, 0, 0],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        if (open(1, 0))
+          quad(
+            [x + 1, y0, z + 1],
+            [x + 1, y0, z],
+            [x + 1, y1, z],
+            [x + 1, y1, z + 1],
+            [1, 0, 0],
+            'ice',
+            material,
+            white,
+            center,
+            block,
+          );
+        continue;
+      }
       const y = RIVER_LEVEL + 0.875;
       maxY = Math.max(maxY, y);
       quad(
@@ -18982,6 +19516,18 @@ const PACK_BLOCK_CANDIDATES = {
   stone: [['stone', '']],
   sand: [['sand', '']],
   gravel: [['gravel', '']],
+  sandstone: [['sandstone', '']],
+  snowy_grass: [
+    ['grass_block', 'snowy=true'],
+    ['snow_block', ''],
+    ['snow', ''],
+  ],
+  cactus: [['cactus', '']],
+  dead_bush: [
+    ['dead_bush', ''],
+    ['deadbush', ''],
+  ],
+  ice: [['ice', '']],
   snow: [
     ['snow_block', ''],
     ['snow', ''],
@@ -19091,6 +19637,8 @@ const LEGACY_BLOCK_PROPERTIES = [
   'block.9=water',
   'block.11=lava',
   'block.79=ice',
+  'block.81=cactus',
+  'block.32=dead_bush',
   'block.18=oak_leaves birch_leaves jungle_leaves spruce_leaves acacia_leaves dark_oak_leaves',
   'block.31=grass seagrass sweet_berry_bush',
   'block.59=wheat carrots potatoes',
@@ -19513,6 +20061,7 @@ function chunkWorkerSource() {
       fractalNoise,
       riverColumn,
       terrainHeight,
+      biomeAt,
       terrainColumn,
       buildTreeBlocks,
       endFrameFaces,
@@ -21357,6 +21906,25 @@ function irisSelectedBlock(eye, look) {
   }
   return { currentSelectedBlockId: 0, currentSelectedBlockPos: [-256, -256, -256] };
 }
+function columnBiomeUniforms(column) {
+  const cold = column.biome === 2,
+    dry = column.biome === 1;
+  if (column.water)
+    return {
+      biome: cold ? GLSL_BIOMES.FROZEN_RIVER : 7,
+      biome_category: 13,
+      biome_precipitation: cold ? 2 : 1,
+      temperature: cold ? 0 : 0.5,
+      rainfall: 0.5,
+    };
+  return {
+    biome: dry ? GLSL_BIOMES.DESERT : cold ? GLSL_BIOMES.SNOWY_PLAINS : 4,
+    biome_category: dry ? 12 : cold ? 7 : 10,
+    biome_precipitation: dry ? 0 : cold ? 2 : 1,
+    temperature: dry ? 2 : cold ? 0 : 0.7,
+    rainfall: dry ? 0 : cold ? 0.5 : 0.8,
+  };
+}
 function irisUniformState(eye, now) {
   if (irisFrame === renderedFrameCounter) return irisFrameValues;
   irisFrame = renderedFrameCounter;
@@ -21470,13 +22038,7 @@ function irisUniformState(eye, now) {
     fogShape: 1,
     ...(GB.state.active
       ? GB.hooks.biomeUniforms(eye)
-      : {
-          biome: column.water ? 7 : 4,
-          biome_category: column.water ? 13 : 10,
-          biome_precipitation: 1,
-          temperature: column.water ? 0.5 : 0.7,
-          rainfall: column.water ? 0.5 : 0.8,
-        }),
+      : columnBiomeUniforms(window.wgpuDimension === 'overworld' ? column : { water: column.water })),
     seaLevel: RIVER_LEVEL,
     bedrockLevel: -64,
     heightLimit: 384,
@@ -22257,7 +22819,8 @@ function solidBlockAt(x, y, z) {
   if (window.wgpuEndFrames?.has(x + ',' + y + ',' + z)) return true;
   if (placedBlocks.has(voxelKey(x, y, z))) return true;
   if (removedBlocks.has(voxelKey(x, y, z))) return false;
-  if (y <= physicsColumn(x, z).height) return true;
+  const column = physicsColumn(x, z);
+  if (y <= column.height || (y === RIVER_LEVEL && column.ice)) return true;
   const cx = Math.floor(x / CHUNK_SIZE),
     cz = Math.floor(z / CHUNK_SIZE),
     key = cx + ',' + cz;
@@ -22353,7 +22916,7 @@ function moveCamera(now) {
   }
 }
 function mineBlock() {
-  if (GB.state.active) return;
+  if (GB.state.active || pressSpawnButton()) return;
   const cp = Math.cos(pitch),
     direction = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
     cell = cameraPosition.map(Math.floor),
@@ -22527,7 +23090,7 @@ function rebuildChunksAround(x, z) {
   temporalHistoryValid = false;
 }
 function placeBlock() {
-  if (pressEndButton()) return;
+  if (pressEndButton() || pressSpawnButton()) return;
   const type = HOTBAR_ITEMS[hotbarSlot]?.type;
   if (!type) return;
   if (type === 'spawn_item') {
@@ -24125,6 +24688,7 @@ function renderScene(t) {
   GB.hooks.drawShaderEntities('entities', eye, now);
   renderEndPortals(eye, now);
   renderSigns(eye, now);
+  renderSpawnButton(eye, now);
   renderDragon(eye, now);
   renderDragonRays(eye, now);
   renderSceneModels(eye, now);
@@ -24613,6 +25177,10 @@ function bindPropertyUniforms(program, eye, now, engineVectors = {}) {
     context.biome_category = 10;
     context.temperature = 0.7;
     context.rainfall = 0.8;
+    if (!GB.state.active && window.wgpuDimension === 'overworld') {
+      const biome = columnBiomeUniforms(physicsColumn(Math.floor(eye[0]), Math.floor(eye[2])));
+      if (biome.biome !== 4 && biome.biome !== 7) Object.assign(context, biome);
+    }
     context.dhRenderDistance = dhActive() ? DH_DISTANCE : 0;
     context.moonPhase = WORLD_DAY % 8;
     context.heldItemId = -1;
@@ -27909,11 +28477,24 @@ const DH_CHUNKS = 900,
   DH_SPLIT = [0, 3.5, 3.25, 2, 1.5, 7.1, 3.6, 1.225, 1],
   DH_MAX_QUADS = 65536,
   DH_VERTEX_BYTES = 24;
-const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
+const DH_MATERIAL = {
+  grass: 13,
+  sand: 9,
+  gravel: 5,
+  snow: 8,
+  stone: 2,
+  dirt: 5,
+  water: 12,
+  leaves: 1,
+  wood: 3,
+  sandstone: 9,
+  snowy_grass: 8,
+  ice: 0,
+};
 const DH_TREE_LEVELS = 3,
   DH_CHUNK = 16,
   DH_SPAWN = [SPAWN_X, SPAWN_Z];
-const DH_SURFACES = ['grass', 'sand', 'gravel', 'snow', 'stone'];
+const DH_SURFACES = ['grass', 'sand', 'gravel', 'snow', 'stone', 'sandstone', 'snowy_grass', 'ice'];
 const dh = {
   tiles: new Map(),
   wanted: [],
@@ -28095,6 +28676,14 @@ fn river(x: f32, z: f32) -> vec2<f32> {
   let width = 11.0 + 5.0 * (0.5 + 0.5 * gradientNoise(x, z, 100.0, 0x171a));
   return vec2<f32>(min(main, branch), width);
 }
+fn biomeAt(x: f32, z: f32) -> i32 {
+  let away = smoothRange(300.0, 560.0, length(vec2<f32>(x - ${SPAWN_X}.0, z - ${SPAWN_Z}.0)));
+  if (away <= 0.0) { return 0; }
+  let t = (fractalNoise(x + 2711.0, z - 1913.0, 1400.0, 0x3b10e, 2) + gradientNoise(x, z, 19.0, 0x5e3a) * 0.05) * away;
+  if (t > 0.17) { return 1; }
+  if (t < -0.17) { return 2; }
+  return 0;
+}
 fn terrainHeight(x: f32, z: f32) -> f32 {
   let wx = x + gradientNoise(x + 913.0, z - 247.0, 190.0, 0x154a) * 45.0;
   let wz = z + gradientNoise(x - 531.0, z + 821.0, 190.0, 0x648e) * 45.0;
@@ -28139,11 +28728,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let snowLine = 142.0 + gradientNoise(x, z, 42.0, 0x2857) * 12.0;
   let exposed = height > 112.0 && (slope >= 3.0 || height > 132.0 + gradientNoise(x, z, 28.0, 0x72f1) * 10.0);
   let r = river(x, z);
-  let water = center < RIVER_LEVEL && r.x < r.y + 2.0;
+  let biome = biomeAt(x, z);
+  var water = center < RIVER_LEVEL && r.x < r.y + 2.0;
   var surface = 0u;
   if (r.x < r.y + 3.0) { surface = select(1u, 2u, fractalNoise(x, z, 14.0, 0x28a, 2) > 0.06); }
+  else if (biome == 1) { surface = select(1u, 5u, exposed); }
   else if (height > snowLine && slope < 6.0) { surface = 3u; }
   else if (exposed) { surface = 4u; }
+  else if (biome == 2) { surface = 6u; }
+  if (water && biome == 2) {
+    water = false;
+    surface = 7u;
+    height = max(height, RIVER_LEVEL);
+  }
   result[id.x] = (u32(i32(height) + 1024) & 0x7ffu) | (surface << 11u) | (select(0u, 1u, water) << 14u) |
     (u32(clamp(forest, 0.0, 1.0) * 255.0) << 16u);
 }`;
@@ -28223,6 +28820,10 @@ function dhBlockColors() {
     sand: get('sand', [219, 207, 163]),
     gravel: get('gravel', [131, 127, 126]),
     snow: get('snow', [249, 254, 254]),
+    sandstone: get('sandstone_top', [216, 203, 155]),
+    snowy_grass: get('snow', [249, 254, 254]),
+    snowySide: get('grass_block_snow', [200, 200, 200]),
+    ice: get('ice', [145, 183, 253]),
     water: tint(get('water_still', [180, 180, 180]), [0.247, 0.463, 0.894]),
     oakLeaves: leaves,
     birchLeaves: tint(get('birch_leaves', [140, 140, 140]), [128 / 255, 167 / 255, 85 / 255]),
@@ -28300,15 +28901,22 @@ function dhMeshTile(tile, data, offset) {
     if (s > 1) {
       let entry = segmentCache.get(surface);
       if (!entry) {
-        const color = surface === 'grass' ? colors.dirt : colors[surface];
+        const color =
+          surface === 'grass' ? colors.dirt : surface === 'snowy_grass' ? colors.snowySide : colors[surface];
         segmentCache.set(surface, (entry = [[-Infinity, Infinity, dhPackColor(color), DH_MATERIAL[surface]]]));
       }
       return entry;
     }
+    const grassy = surface === 'grass' || surface === 'snowy_grass';
     return [
-      [top - 1, top, surface === 'grass' ? colors.grassSide : colors[surface], DH_MATERIAL[surface]],
-      ...(surface === 'grass' ? [[top - 4, top - 1, colors.dirt, DH_MATERIAL.dirt]] : []),
-      [-Infinity, surface === 'grass' ? top - 4 : top - 1, colors.stone, DH_MATERIAL.stone],
+      [
+        top - 1,
+        top,
+        surface === 'grass' ? colors.grassSide : surface === 'snowy_grass' ? colors.snowySide : colors[surface],
+        DH_MATERIAL[surface],
+      ],
+      ...(grassy ? [[top - 4, top - 1, colors.dirt, DH_MATERIAL.dirt]] : []),
+      [-Infinity, grassy ? top - 4 : top - 1, colors.stone, DH_MATERIAL.stone],
     ].map(([low, high, color, material]) => [low, high, dhPackColor(color), material]);
   };
   const wall = (side, x0, z0, x1, z1, top, bottom, value) => {
@@ -28593,7 +29201,8 @@ function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
           i = Math.floor((x - tile.x0) / s),
           j = Math.floor((z - tile.z0) / s),
           value = at(i, j);
-        if (((value >> 11) & 7) !== 0) continue;
+        const ground = (value >> 11) & 7;
+        if (ground !== 0 && ground !== 6) continue;
         const height = heightOf(value),
           forest = ((value >>> 16) & 255) / 255;
         if (height > 133 || hashNoise(x, z, 0x4f1bb) > 0.08 + forest * 0.6) continue;
@@ -28609,7 +29218,7 @@ function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
           if (slope > 3) continue;
         }
         if (Math.hypot(x - DH_SPAWN[0], z - DH_SPAWN[1]) < 4) continue;
-        const species = height > 106 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak',
+        const species = height > 106 || ground === 6 ? 'spruce' : hashNoise(x, z, 0x73ed) < 0.23 ? 'birch' : 'oak',
           trunk = (species === 'spruce' ? 8 : species === 'birch' ? 6 : 4) + Math.floor(hashNoise(x, z, 0x93e5) * 3),
           base = s === 1 ? height + 1 : topOf(value),
           crown = base + trunk,
