@@ -1,12 +1,11 @@
-// distant horizons: lod tiles out to 1024 chunks for packs that ship dh_terrain. heights and surfaces come from a
-// compute shader that runs the same terrain noise as the cpu, the tiles get meshed on the cpu from that
-const DH_CHUNKS = 1024,
+// lod terrain out to 512 blocks for packs that have dh_terrain, the heights come from a compute shader becuz the cpu was way to slow for evrything
+const DH_CHUNKS = 32,
   DH_DISTANCE = DH_CHUNKS * 16,
   DH_TILE = 32,
   DH_SIDE = DH_TILE + 2,
   DH_SAMPLES = DH_SIDE * DH_SIDE,
   DH_BATCH = 16,
-  DH_SPLIT = [0, 6, 5, 4.5, 4, 3, 2.5, 2.5],
+  DH_SPLIT = [0, 8.5, 4.5, 2.5, 1.5, 1.5],
   DH_MAX_QUADS = 16384,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = { grass: 13, sand: 9, gravel: 5, snow: 8, stone: 2, dirt: 5, water: 12, leaves: 1, wood: 3 };
@@ -100,7 +99,6 @@ function dhUpdateProjection() {
     }
 }
 
-// quadtree around the camera, a tile splits while the camera is closer than DH_SPLIT tile sizes
 function dhSelectTiles(cx, cz) {
   const out = [],
     inner = 0;
@@ -589,7 +587,6 @@ function dhMeshTile(tile, data, offset) {
   };
 }
 
-// meshing runs in a few workers built from the same functions, the main thread only uploads
 function dhWorkerSource() {
   return [
     `const DH_TILE = ${DH_TILE}, DH_SIDE = ${DH_SIDE}, DH_MAX_QUADS = ${DH_MAX_QUADS}, DH_VERTEX_BYTES = ${DH_VERTEX_BYTES}, RIVER_LEVEL = ${RIVER_LEVEL};`,
@@ -672,7 +669,6 @@ function dhSendToWorkers() {
   return true;
 }
 
-// the same four tree slots per chunk as the real terrain, drawn as a trunk and a few leaf boxes
 function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
   const box = (x0, y0, z0, x1, y1, z1, color, material) => {
     if (y1 <= y0) return;
@@ -947,7 +943,6 @@ function dhAttach(targets, textures) {
   attachColorTargets(targets, textures, true);
   gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, dh.depth);
 }
-// the scene depth goes back on, or the real chunks would write their depth into the lod buffer
 function dhDetach() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, sceneDepthAttachment);
@@ -981,7 +976,6 @@ function renderDistantTerrain(eye, now) {
   dhDetach();
   inspectorCapture('dh_terrain');
 }
-// all water of the visible tiles sits in one buffer, a water program binds a lot per draw
 function dhWaterMesh() {
   const now = performance.now();
   if (!dh.waterDirty || now - (dh.waterBuilt || 0) < 250) return dh.water;
