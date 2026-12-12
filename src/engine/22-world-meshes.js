@@ -84,7 +84,18 @@ function worldStreamBudget() {
 function streamWorkerChunks(deadline) {
   let changed = false;
   while (chunkWorkers.done.length && performance.now() < deadline) {
-    const { key, data } = chunkWorkers.done.shift();
+    const { key, data, replace } = chunkWorkers.done.shift();
+    if (replace) {
+      const old = worldChunks.get(key);
+      if (!old) continue;
+      const start = performance.now();
+      worldChunks.set(key, uploadChunkMeshData(data));
+      destroyChunkMesh(old);
+      chunkMeshMs += performance.now() - start;
+      chunkMeshCount++;
+      changed = true;
+      continue;
+    }
     if (worldChunks.has(key)) continue;
     if (
       Math.abs(data.chunkX - meshedChunkX) > RENDER_CHUNK_RADIUS ||

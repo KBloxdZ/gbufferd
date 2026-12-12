@@ -7,6 +7,7 @@ const DH_CHUNKS = 900,
   DH_BATCH = 8,
   DH_SPLIT = [0, 3.5, 3.25, 2, 1.5, 7.1, 3.6, 1.225, 1],
   DH_MAX_QUADS = 65536,
+  DH_PLANT_DISTANCE = 400 * 16,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = {
   grass: 13,
@@ -273,6 +274,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     height = max(height, RIVER_LEVEL);
   }
   result[id.x] = (u32(i32(height) + 1024) & 0x7ffu) | (surface << 11u) | (select(0u, 1u, water) << 14u) |
+    (select(0u, 1u, biome == 1) << 15u) |
     (u32(clamp(forest, 0.0, 1.0) * 255.0) << 16u);
 }`;
 }
@@ -362,6 +364,13 @@ function dhBlockColors() {
     oakLog: get('oak_log', [109, 85, 50]),
     birchLog: get('birch_log', [216, 215, 210]),
     spruceLog: get('spruce_log', [58, 37, 16]),
+    shortGrass: tint(get('short_grass', [120, 120, 120]), [145 / 255, 189 / 255, 89 / 255]),
+    fern: tint(get('fern', [110, 110, 110]), [145 / 255, 189 / 255, 89 / 255]),
+    poppy: get('poppy', [200, 40, 30]),
+    dandelion: get('dandelion', [240, 210, 40]),
+    oxeyeDaisy: get('oxeye_daisy', [230, 230, 220]),
+    cornflower: get('cornflower', [70, 100, 220]),
+    deadBush: get('dead_bush', [120, 85, 45]),
   };
   return dh.colors;
 }
@@ -583,6 +592,11 @@ function dhMeshTile(tile, data, offset) {
       minY = Math.min(minY, low);
       maxY = Math.max(maxY, high);
     });
+  if (tile.distance < DH_PLANT_DISTANCE)
+    dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
+      minY = Math.min(minY, low);
+      maxY = Math.max(maxY, high);
+    });
   const opaqueQuads = quads,
     waterY = RIVER_LEVEL + 0.875,
     waterColor = dhPackColor(colors.water);
@@ -633,7 +647,10 @@ function dhWorkerSource() {
     `const DH_MATERIAL = ${JSON.stringify(DH_MATERIAL)}, DH_SURFACES = ${JSON.stringify(DH_SURFACES)};`,
     `const DH_TREE_LEVELS = ${DH_TREE_LEVELS}, DH_CHUNK = ${DH_CHUNK}, DH_SPAWN = ${JSON.stringify(DH_SPAWN)};`,
     String(hashNoise),
+    String(gradientNoise),
     String(dhMeshTrees),
+    String(dhMeshPlants),
+    `const DH_PLANT_DISTANCE = ${DH_PLANT_DISTANCE};`,
     `const dhPackColor = ${dhPackColor};`,
     `const DH_NORMALS = ${JSON.stringify(DH_NORMALS)};`,
     'const dh = {};',
@@ -709,6 +726,47 @@ function dhSendToWorkers() {
   return true;
 }
 
+function dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, grow) {
+  const packed = {};
+  const paint = name => (packed[name] ??= dhPackColor(colors[name]));
+  const up = DH_NORMALS.up,
+    flowers = ['poppy', 'dandelion', 'oxeyeDaisy', 'cornflower'],
+    scale = s <= 4 ? 1 : Math.min(3, s / 4);
+  const cross = (x, y, z, width, height, color) => {
+    const a = x + 0.5 - width / 2,
+      b = x + 0.5 + width / 2,
+      c = z + 0.5 - width / 2,
+      d = z + 0.5 + width / 2,
+      top = y + height;
+    quad(a, y, c, b, y, d, b, top, d, a, top, c, up, color, DH_MATERIAL.grass);
+    quad(b, y, d, a, y, c, a, top, c, b, top, d, up, color, DH_MATERIAL.grass);
+    quad(b, y, c, a, y, d, a, top, d, b, top, c, up, color, DH_MATERIAL.grass);
+    quad(a, y, d, b, y, c, b, top, c, a, top, d, up, color, DH_MATERIAL.grass);
+    grow(y, top);
+  };
+  for (let j = 0; j < DH_TILE; j++)
+    for (let i = 0; i < DH_TILE; i++) {
+      const value = at(i, j),
+        ground = (value >> 11) & 7,
+        desert = (value >> 15) & 1;
+      if ((ground !== 0 && !(ground === 1 && desert)) || (value >> 14) & 1) continue;
+      const x = tile.x0 + i * s + (s > 1 ? Math.floor(hashNoise(i + tile.x0, j + tile.z0, 0x5a1d) * s) : 0),
+        z = tile.z0 + j * s + (s > 1 ? Math.floor(hashNoise(j + tile.z0, i + tile.x0, 0x2b7c) * s) : 0),
+        y = s === 1 ? heightOf(value) + 1 : topOf(value),
+        chance = hashNoise(x, z, 0x958c);
+      if (ground === 1) {
+        if (chance < 0.014 * Math.max(1, s)) cross(x, y, z, 0.8 * scale, 0.7 * scale, paint('deadBush'));
+        continue;
+      }
+      if (chance > 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392))) continue;
+      const kind = hashNoise(x, z, 0x115e),
+        forest = ((value >>> 16) & 255) / 255;
+      if (kind < 0.055)
+        cross(x, y, z, 0.4 * scale, 0.6 * scale, paint(flowers[Math.floor(hashNoise(x, z, 0x715a) * flowers.length)]));
+      else if (kind < 0.19) cross(x, y, z, 0.8 * scale, 1.6 * scale, paint('shortGrass'));
+      else cross(x, y, z, 0.75 * scale, 0.55 * scale, paint(forest > 0.5 && kind > 0.65 ? 'fern' : 'shortGrass'));
+    }
+}
 function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
   const box = (x0, y0, z0, x1, y1, z1, color, material) => {
     if (y1 <= y0) return;

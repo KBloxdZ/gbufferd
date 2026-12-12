@@ -81,13 +81,23 @@ function applySpawnButton(touch) {
   removedByChunk.get(chunk).add(k);
 }
 function refreshOverworldPortals() {
-  const touched = applyOverworldPortal();
-  rebuildBlockLighting();
-  rebuildSkyLighting();
-  for (const chunk of touched) {
-    const [cx, cz] = chunk.split(',').map(Number);
-    rebuildChunksAround(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8);
+  const touched = applyOverworldPortal(),
+    columns = new Map();
+  collisionTrees.clear();
+  treeTops.clear();
+  for (const k of [...spawnPortalCells.keys(), ...removedBlocks, ...placedBlocks.keys()]) {
+    const parts = k.split(',');
+    columns.set(parts[0] + ',' + parts[2], [+parts[0], +parts[2]]);
   }
+  for (const key of rebuildBlockLighting()) touched.add(key);
+  for (const key of rebuildSkyLighting([...columns.values()])) touched.add(key);
+  for (const key of touched) {
+    noteChunkEdit(key);
+    pendingChunkRebuilds.delete(key);
+    if (worldChunks.has(key) && !rebuildChunkInWorker(key)) rebuildChunkNow(key);
+  }
+  refreshVisibleChunkMeshes();
+  temporalHistoryValid = false;
 }
 function spawnButtonDown() {
   return !!spawnButton && spawnButton.pressedUntil > performance.now();

@@ -31,6 +31,7 @@ function travelTo(dimension) {
   worldHeightCache.clear();
   worldColumnCache.clear();
   collisionTrees.clear();
+  treeTops.clear();
   endColumns.clear();
   blockLightLevels = new Map();
   skyRegion = new Set();

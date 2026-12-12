@@ -12,11 +12,34 @@ function chunkWorkerSource() {
     'const sceneVoid = () => false, sceneWaterByChunk = new Map(), sceneWater = new Map();',
     'const worldHeightCache = new Map(), worldColumnCache = new Map();',
     'let placedBlocks = new Map(), placedByChunk = new Map(), removedBlocks = new Set(), removedByChunk = new Map();',
-    'let blockLightLevels = new Map(), engineBlockLight = true, nearBlockLight = false, skyRegion = { size: 0 };',
+    'let blockLightLevels = new Map(), engineBlockLight = true, nearBlockLight = false, nearSky = false, skyRegion = { size: 0, has: () => false }, skyLightLevels = new Map(), skyOpen = new Map();',
+    `const SKY_CELL = ${SKY_CELL}, skyCellKey = ${skyCellKey};`,
+    'const skyColumnOpen = (x, z) => skyOpen.get(x + "," + z) ?? -Infinity;',
     'let packIds = null, emissive = new Set(), activePackProperties = {};',
-    'const blockLightNearChunk = () => nearBlockLight, skyRegionNearChunk = () => false, skyLightAt = () => 15;',
+    'const blockLightNearChunk = () => nearBlockLight, skyRegionNearChunk = () => nearSky;',
     'const packBlockId = (type, fallback) => (packIds ? packIds[type] ?? 0 : fallback);',
     'const isEmissiveMaterial = material => emissive.has(material);',
+    `const workerColumns = new Map(), workerTrees = new Map();
+const physicsColumn = (x, z) => {
+  const k = x + ',' + z;
+  let column = workerColumns.get(k);
+  if (!column) {
+    const height = terrainHeight(x, z),
+      slope = Math.max(...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => Math.abs(height - terrainHeight(x + dx, z + dz))));
+    workerColumns.set(k, (column = terrainColumn(x, z, height, slope)));
+  }
+  return column;
+};
+const solidBlockAt = (x, y, z) => {
+  const k = x + ',' + y + ',' + z;
+  if (window.wgpuEndFrames.has(k) || placedBlocks.has(k)) return true;
+  if (removedBlocks.has(k)) return false;
+  const column = physicsColumn(x, z);
+  if (y <= column.height || (y === RIVER_LEVEL && column.ice)) return true;
+  const cx = Math.floor(x / CHUNK_SIZE), cz = Math.floor(z / CHUNK_SIZE), ck = cx + ',' + cz;
+  if (!workerTrees.has(ck)) workerTrees.set(ck, buildTreeBlocks(cx, cz, 1, physicsColumn));
+  return workerTrees.get(ck).has(k);
+};`,
     `const smoothRange = ${smoothRange};`,
     `const netherMaterial = ${netherMaterial};`,
     ...[
@@ -59,9 +82,15 @@ function chunkWorkerSource() {
   }
   blockLightLevels = new Map(job.blockLight);
   nearBlockLight = job.nearBlockLight;
-  skyRegion = { size: job.skyRegionSize };
+  nearSky = job.nearSky;
+  const nearCells = new Set(job.skyRegion);
+  skyRegion = { size: job.skyRegionSize, has: cell => nearCells.has(cell) };
+  skyLightLevels = new Map(job.skyLevels);
+  skyOpen = new Map(job.skyOpen);
   window.wgpuEndFrames = new Map(job.endFrames);
   window.wgpuPortals = { overworld: new Set(job.portals) };
+  workerTrees.clear();
+  if (workerColumns.size > 200000) workerColumns.clear();
   if (worldHeightCache.size > 200000) {
     worldHeightCache.clear();
     worldColumnCache.clear();
@@ -101,10 +130,10 @@ function chunkWorkerPool() {
         if (job.epoch !== chunkWorkerEpoch) return;
         const comma = job.key.indexOf(',');
         if (job.edits !== chunkEditStamp(+job.key.slice(0, comma), +job.key.slice(comma + 1))) {
-          if (!pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
+          if (!job.replace && !pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
           return;
         }
-        chunkWorkers.done.push({ key: job.key, data: data.data });
+        chunkWorkers.done.push({ key: job.key, data: data.data, replace: job.replace });
       };
       entry.worker.onerror = error => {
         console.warn('Chunk worker crashed', error.message);
@@ -142,16 +171,40 @@ function chunkWorkerEligible(chunkX, chunkZ) {
     window.wgpuDimension === 'overworld' &&
     CHUNK_SIZE === 16 &&
     !sceneVoid() &&
-    !sceneWaterByChunk.has(chunkX + ',' + chunkZ) &&
-    !skyRegionNearChunk(chunkX, chunkZ)
+    !sceneWaterByChunk.has(chunkX + ',' + chunkZ)
   );
 }
 
-function chunkWorkerSend(key, chunkX, chunkZ) {
+function chunkSkyJob(chunkX, chunkZ) {
+  const nearSky = skyRegionNearChunk(chunkX, chunkZ),
+    region = [],
+    levels = [],
+    open = [];
+  if (!nearSky) return { nearSky, skyRegion: region, skyLevels: levels, skyOpen: open, skyRegionSize: skyRegion.size };
+  const x0 = chunkX * CHUNK_SIZE - 2,
+    x1 = chunkX * CHUNK_SIZE + CHUNK_SIZE + 1,
+    z0 = chunkZ * CHUNK_SIZE - 2,
+    z1 = chunkZ * CHUNK_SIZE + CHUNK_SIZE + 1;
+  for (const cell of skyRegion) {
+    const parts = cell.split(','),
+      cx = +parts[0],
+      cz = +parts[2];
+    if ((cx + 1) * SKY_CELL > x0 && cx * SKY_CELL <= x1 && (cz + 1) * SKY_CELL > z0 && cz * SKY_CELL <= z1)
+      region.push(cell);
+  }
+  for (const [k, level] of skyLightLevels) {
+    const x = +k.slice(0, k.indexOf(',')),
+      z = +k.slice(k.lastIndexOf(',') + 1);
+    if (x >= x0 && x <= x1 && z >= z0 && z <= z1) levels.push([k, level]);
+  }
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) open.push([x + ',' + z, skyColumnOpen(x, z)]);
+  return { nearSky, skyRegion: region, skyLevels: levels, skyOpen: open, skyRegionSize: skyRegion.size };
+}
+function chunkWorkerSend(key, chunkX, chunkZ, replace = false) {
   const pool = chunkWorkerPool();
   if (!pool) return false;
   const target = pool.reduce((a, b) => (b.busy < a.busy ? b : a));
-  if (target.busy >= 2) return false;
+  if (target.busy >= (replace ? 4 : 2)) return false;
   const placed = [],
     removed = [];
   for (let cz = chunkZ - 2; cz <= chunkZ + 2; cz++)
@@ -163,7 +216,7 @@ function chunkWorkerSend(key, chunkX, chunkZ) {
     }
   const nearBlockLight = blockLightNearChunk(chunkX, chunkZ),
     id = ++chunkWorkers.nextId;
-  chunkWorkers.jobs.set(id, { key, epoch: chunkWorkerEpoch, edits: chunkEditStamp(chunkX, chunkZ) });
+  chunkWorkers.jobs.set(id, { key, replace, epoch: chunkWorkerEpoch, edits: chunkEditStamp(chunkX, chunkZ) });
   target.busy++;
   target.worker.postMessage({
     id,
@@ -173,7 +226,7 @@ function chunkWorkerSend(key, chunkX, chunkZ) {
     removed,
     nearBlockLight,
     blockLight: nearBlockLight ? [...blockLightLevels] : [],
-    skyRegionSize: skyRegion.size,
+    ...chunkSkyJob(chunkX, chunkZ),
     endFrames: [...(window.wgpuEndFrames || [])],
     portals: [...(window.wgpuPortals?.overworld || [])],
     config: target.configEpoch === chunkWorkerEpoch ? null : chunkWorkerConfig(),

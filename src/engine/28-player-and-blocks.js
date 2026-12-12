@@ -11,11 +11,38 @@ let skyRegion = new Set(),
   eyeLight = [0, 240];
 const SKY_CELL = 16,
   skyCellKey = (x, y, z) => Math.floor(x / SKY_CELL) + ',' + Math.floor(y / SKY_CELL) + ',' + Math.floor(z / SKY_CELL);
+const treeTops = new Map();
+function treeTopAt(x, z, limit) {
+  const cx = Math.floor(x / CHUNK_SIZE),
+    cz = Math.floor(z / CHUNK_SIZE),
+    ck = cx + ',' + cz;
+  let tops = treeTops.get(ck);
+  if (!tops) {
+    if (treeTops.size > 64) treeTops.clear();
+    tops = new Map();
+    for (const position of buildTreeBlocks(cx, cz, 1, physicsColumn).keys()) {
+      const first = position.indexOf(','),
+        last = position.lastIndexOf(','),
+        column = position.slice(0, first) + position.slice(last),
+        y = +position.slice(first + 1, last),
+        list = tops.get(column);
+      if (list) list.push(y);
+      else tops.set(column, [y]);
+    }
+    treeTops.set(ck, tops);
+  }
+  let top = -Infinity;
+  for (const y of tops.get(x + ',' + z) || []) if (y <= limit && y > top) top = y;
+  return top;
+}
 function skyColumnOpen(x, z) {
   const k = x + ',' + z;
   if (skyOpenFrom.has(k)) return skyOpenFrom.get(k);
-  let y = physicsColumn(x, z).height + 24;
-  while (y > -64 && !solidBlockAt(x, y, z)) y--;
+  const column = physicsColumn(x, z),
+    chunk = Math.floor(x / CHUNK_SIZE) + ',' + Math.floor(z / CHUNK_SIZE);
+  let y = column.height + 24;
+  if (placedByChunk.get(chunk)?.size || removedByChunk.get(chunk)?.size) while (y > -64 && !solidBlockAt(x, y, z)) y--;
+  else y = Math.max(column.height, column.ice ? RIVER_LEVEL : -Infinity, treeTopAt(x, z, y));
   skyOpenFrom.set(k, y + 1);
   return y + 1;
 }
@@ -37,7 +64,7 @@ function skyLightAt(x, y, z) {
     return Math.min(cap, y >= skyColumnOpen(x, z) ? 15 : skyLightLevels.get(voxelKey(x, y, z)) || 0);
   return Math.min(cap, y > physicsColumn(x, z).height ? 15 : 0);
 }
-function rebuildSkyLighting(editX, editZ) {
+function rebuildSkyLighting(editX, editZ, editY) {
   const region = new Set(),
     changed = new Set();
   for (const key of [...removedBlocks, ...placedBlocks.keys()]) {
@@ -54,30 +81,63 @@ function rebuildSkyLighting(editX, editZ) {
     oldOpen = new Map();
   if (editX === undefined) skyOpenFrom.clear();
   else
-    for (const [dx, dz] of [[0, 0]]) {
-      const column = editX + dx + ',' + (editZ + dz);
+    for (const [x, z] of Array.isArray(editX) ? editX : [[editX, editZ]]) {
+      const column = x + ',' + z;
       if (skyOpenFrom.has(column)) {
         oldOpen.set(column, skyOpenFrom.get(column));
         skyOpenFrom.delete(column);
       }
     }
-  const next = new Map(),
+  const levels = new Map(),
     queue = [],
-    inRegion = (x, y, z) => region.has(skyCellKey(x, y, z));
-  for (const cell of region) {
+    regionIds = new Set(),
+    opens = new Map(),
+    cellId = (cx, cy, cz) => ((cx + 32768) * 1024 + cy + 512) * 65536 + cz + 32768,
+    voxelId = (x, y, z) => ((x + 524288) * 1024 + y + 512) * 1048576 + z + 524288,
+    inRegion = (x, y, z) =>
+      regionIds.has(cellId(Math.floor(x / SKY_CELL), Math.floor(y / SKY_CELL), Math.floor(z / SKY_CELL)));
+  const openAt = (x, z) => {
+    const id = (x + 524288) * 1048576 + z + 524288;
+    let open = opens.get(id);
+    if (open === undefined) opens.set(id, (open = skyColumnOpen(x, z)));
+    return open;
+  };
+  let work = region,
+    dirty = null;
+  if (typeof editX === 'number' && oldRegion.size) {
+    const ex = Math.floor(editX / SKY_CELL),
+      ez = Math.floor(editZ / SKY_CELL),
+      ey = editY === undefined ? null : Math.floor(editY / SKY_CELL);
+    const near = (cell, r) => {
+      const parts = cell.split(',');
+      return (
+        Math.abs(+parts[0] - ex) <= r && Math.abs(+parts[2] - ez) <= r && (ey === null || Math.abs(+parts[1] - ey) <= r)
+      );
+    };
+    let local = true;
+    for (const cell of region) if (!oldRegion.has(cell) && !near(cell, 1)) local = false;
+    for (const cell of oldRegion) if (!region.has(cell) && !near(cell, 1)) local = false;
+    if (local) {
+      work = new Set();
+      dirty = new Set();
+      for (const cell of region) {
+        if (near(cell, 2)) work.add(cell);
+        if (near(cell, 1)) dirty.add(cell);
+      }
+    }
+  }
+  for (const cell of work) {
+    const [cx, cy, cz] = cell.split(',').map(Number);
+    regionIds.add(cellId(cx, cy, cz));
+  }
+  for (const cell of work) {
     const [cx, cy, cz] = cell.split(',').map(Number);
     for (let x = cx * SKY_CELL; x < cx * SKY_CELL + SKY_CELL; x++)
       for (let z = cz * SKY_CELL; z < cz * SKY_CELL + SKY_CELL; z++) {
-        const open = skyColumnOpen(x, z),
+        const open = openAt(x, z),
           top = Math.min(
             cy * SKY_CELL + SKY_CELL - 1,
-            Math.max(
-              open,
-              skyColumnOpen(x + 1, z),
-              skyColumnOpen(x - 1, z),
-              skyColumnOpen(x, z + 1),
-              skyColumnOpen(x, z - 1),
-            ) - 1,
+            Math.max(open, openAt(x + 1, z), openAt(x - 1, z), openAt(x, z + 1), openAt(x, z - 1)) - 1,
           );
         for (let y = Math.max(open, cy * SKY_CELL); y <= top; y++) queue.push(x, y, z, 15);
         if (open >= cy * SKY_CELL && open < cy * SKY_CELL + SKY_CELL) queue.push(x, open, z, 15);
@@ -102,15 +162,27 @@ function rebuildSkyLighting(editX, editZ) {
       const nx = x + dx,
         ny = y + dy,
         nz = z + dz;
-      if (!inRegion(nx, ny, nz) || ny >= skyColumnOpen(nx, nz)) continue;
-      const key = voxelKey(nx, ny, nz),
+      if (ny >= openAt(nx, nz) || !inRegion(nx, ny, nz)) continue;
+      const id = voxelId(nx, ny, nz),
         value = level - 1;
-      if ((next.get(key) || 0) >= value) continue;
-      if (!solid.has(key)) solid.set(key, solidBlockAt(nx, ny, nz));
-      if (solid.get(key)) continue;
-      next.set(key, value);
+      if ((levels.get(id) || 0) >= value) continue;
+      let blocked = solid.get(id);
+      if (blocked === undefined) solid.set(id, (blocked = solidBlockAt(nx, ny, nz)));
+      if (blocked) continue;
+      levels.set(id, value);
       queue.push(nx, ny, nz, value);
     }
+  }
+  const next = new Map();
+  if (dirty)
+    for (const [key, value] of oldLevels)
+      if (!dirty.has(skyCellKey(...key.split(',').map(Number)))) next.set(key, value);
+  for (const [id, value] of levels) {
+    const z = (id % 1048576) - 524288,
+      rest = Math.floor(id / 1048576),
+      x = Math.floor(rest / 1024) - 524288,
+      y = (rest % 1024) - 512;
+    if (!dirty || dirty.has(skyCellKey(x, y, z))) next.set(voxelKey(x, y, z), value);
   }
   const mark = (x, z) => {
     for (const [dx, dz] of [
@@ -363,7 +435,7 @@ function mineBlock() {
     if (placedBlocks.has(key)) {
       placedBlocks.delete(key);
       placedByChunk.get(chunkKey)?.delete(key);
-      rebuildChunksAround(x, z);
+      rebuildChunksAround(x, z, y);
       return;
     }
     if (!removedBlocks.has(key) && (mesh?.plants.has(key) || solidBlockAt(x, y, z))) {
@@ -378,7 +450,7 @@ function mineBlock() {
         removedBlocks.add(removed);
         removedByChunk.get(chunkKey).add(removed);
       }
-      rebuildChunksAround(x, z);
+      rebuildChunksAround(x, z, y);
       return;
     }
     const axis = next[0] <= next[1] && next[0] <= next[2] ? 0 : next[1] <= next[2] ? 1 : 2;
@@ -387,44 +459,53 @@ function mineBlock() {
     next[axis] += delta[axis];
   }
 }
-function rebuildBlockLighting() {
-  const next = new Map(),
-    queue = [],
-    occupied = new Map(),
-    changed = new Set();
-  const directions = [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 1, 0],
-    [0, -1, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-  ];
-  for (const [key, type] of placedBlocks) {
-    if (type !== 'glowstone' && type !== 'sea_lantern') continue;
-    next.set(key, 15);
-    queue.push([...key.split(',').map(Number), 15]);
+let blockLightSources = '';
+function rebuildBlockLighting(editX, editZ) {
+  const sources = [];
+  for (const [key, type] of placedBlocks) if (type === 'glowstone' || type === 'sea_lantern') sources.push(key);
+  if (window.wgpuDimension === 'overworld') for (const key of window.wgpuPortals?.overworldEnd || []) sources.push(key);
+  const signature = window.wgpuDimension + '|' + sources.join('|');
+  if (editX !== undefined && signature === blockLightSources) {
+    let near = false;
+    for (const key of sources) {
+      const parts = key.split(',');
+      if (Math.abs(+parts[0] - editX) + Math.abs(+parts[2] - editZ) <= 16) near = true;
+    }
+    if (!near) return new Set();
   }
-  if (window.wgpuDimension === 'overworld')
-    for (const key of window.wgpuPortals?.overworldEnd || []) {
-      next.set(key, 15);
-      queue.push([...key.split(',').map(Number), 15]);
-    }
-  for (let head = 0; head < queue.length; head++) {
-    const [x, y, z, level] = queue[head];
+  blockLightSources = signature;
+  const changed = new Set(),
+    levels = new Map(),
+    occupied = new Map(),
+    queue = [],
+    voxelId = (x, y, z) => ((x + 524288) * 1024 + y + 512) * 1048576 + z + 524288;
+  for (const key of sources) {
+    const [x, y, z] = key.split(',').map(Number);
+    levels.set(voxelId(x, y, z), 15);
+    queue.push(x, y, z, 15);
+  }
+  for (let head = 0; head < queue.length; head += 4) {
+    const level = queue[head + 3];
     if (level <= 1) continue;
-    for (const [dx, dy, dz] of directions) {
-      const nx = x + dx,
-        ny = y + dy,
-        nz = z + dz,
-        key = voxelKey(nx, ny, nz),
+    for (let d = 0; d < 6; d++) {
+      const nx = queue[head] + (d === 0 ? 1 : d === 1 ? -1 : 0),
+        ny = queue[head + 1] + (d === 2 ? 1 : d === 3 ? -1 : 0),
+        nz = queue[head + 2] + (d === 4 ? 1 : d === 5 ? -1 : 0),
+        id = voxelId(nx, ny, nz),
         value = level - 1;
-      if ((next.get(key) || 0) >= value) continue;
-      if (!occupied.has(key)) occupied.set(key, solidBlockAt(nx, ny, nz));
-      if (occupied.get(key)) continue;
-      next.set(key, value);
-      queue.push([nx, ny, nz, value]);
+      if ((levels.get(id) || 0) >= value) continue;
+      let blocked = occupied.get(id);
+      if (blocked === undefined) occupied.set(id, (blocked = solidBlockAt(nx, ny, nz)));
+      if (blocked) continue;
+      levels.set(id, value);
+      queue.push(nx, ny, nz, value);
     }
+  }
+  const next = new Map();
+  for (const [id, value] of levels) {
+    const z = (id % 1048576) - 524288,
+      rest = Math.floor(id / 1048576);
+    next.set(voxelKey(Math.floor(rest / 1024) - 524288, (rest % 1024) - 512, z), value);
   }
   const mark = key => {
     const [x, , z] = key.split(',').map(Number);
@@ -479,6 +560,11 @@ function processChunkRebuilds(budgetMs = 4) {
   const deadline = performance.now() + budgetMs;
   let done = false;
   for (const key of pendingChunkRebuilds) {
+    if (rebuildChunkInWorker(key)) {
+      pendingChunkRebuilds.delete(key);
+      continue;
+    }
+    if (chunkWorkerPool() && chunkWorkerEligible(...key.split(',').map(Number))) continue;
     pendingChunkRebuilds.delete(key);
     rebuildChunkNow(key);
     done = true;
@@ -486,10 +572,18 @@ function processChunkRebuilds(budgetMs = 4) {
   }
   if (done) refreshVisibleChunkMeshes();
 }
-function rebuildChunksAround(x, z) {
+function rebuildChunkInWorker(key) {
+  if (!worldChunks.has(key)) return false;
+  const [chunkX, chunkZ] = key.split(',').map(Number);
+  if (!chunkWorkerEligible(chunkX, chunkZ) || !chunkWorkerPool()) return false;
+  dropMeshJob(key);
+  return chunkWorkerSend(key, chunkX, chunkZ, true);
+}
+function rebuildChunksAround(x, z, y) {
   collisionTrees.clear();
-  const touched = rebuildBlockLighting();
-  for (const key of rebuildSkyLighting(x, z)) touched.add(key);
+  treeTops.clear();
+  const touched = rebuildBlockLighting(x, z);
+  for (const key of rebuildSkyLighting(x, z, y)) touched.add(key);
   for (const [dx, dz] of [
     [0, 0],
     [1, 0],
@@ -511,7 +605,7 @@ function rebuildChunksAround(x, z) {
     noteChunkEdit(key);
     if (immediate.has(key)) {
       pendingChunkRebuilds.delete(key);
-      rebuildChunkNow(key);
+      if (!rebuildChunkInWorker(key)) rebuildChunkNow(key);
     } else pendingChunkRebuilds.add(key);
   }
   refreshVisibleChunkMeshes();
@@ -553,7 +647,7 @@ function placeBlock() {
       const chunkKey = Math.floor(target[0] / CHUNK_SIZE) + ',' + Math.floor(target[2] / CHUNK_SIZE);
       if (!placedByChunk.has(chunkKey)) placedByChunk.set(chunkKey, new Set());
       placedByChunk.get(chunkKey).add(targetKey);
-      rebuildChunksAround(target[0], target[2]);
+      rebuildChunksAround(target[0], target[2], target[1]);
       return;
     }
     previous = [x, y, z];

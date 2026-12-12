@@ -4708,6 +4708,7 @@ function travelTo(dimension) {
   worldHeightCache.clear();
   worldColumnCache.clear();
   collisionTrees.clear();
+  treeTops.clear();
   endColumns.clear();
   blockLightLevels = new Map();
   skyRegion = new Set();
@@ -7505,13 +7506,23 @@ function applySpawnButton(touch) {
   removedByChunk.get(chunk).add(k);
 }
 function refreshOverworldPortals() {
-  const touched = applyOverworldPortal();
-  rebuildBlockLighting();
-  rebuildSkyLighting();
-  for (const chunk of touched) {
-    const [cx, cz] = chunk.split(',').map(Number);
-    rebuildChunksAround(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8);
+  const touched = applyOverworldPortal(),
+    columns = new Map();
+  collisionTrees.clear();
+  treeTops.clear();
+  for (const k of [...spawnPortalCells.keys(), ...removedBlocks, ...placedBlocks.keys()]) {
+    const parts = k.split(',');
+    columns.set(parts[0] + ',' + parts[2], [+parts[0], +parts[2]]);
   }
+  for (const key of rebuildBlockLighting()) touched.add(key);
+  for (const key of rebuildSkyLighting([...columns.values()])) touched.add(key);
+  for (const key of touched) {
+    noteChunkEdit(key);
+    pendingChunkRebuilds.delete(key);
+    if (worldChunks.has(key) && !rebuildChunkInWorker(key)) rebuildChunkNow(key);
+  }
+  refreshVisibleChunkMeshes();
+  temporalHistoryValid = false;
 }
 function spawnButtonDown() {
   return !!spawnButton && spawnButton.pressedUntil > performance.now();
@@ -18868,9 +18879,18 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       y > column.height ? 15 : 0,
     );
   };
+  const regionSkyLightAt = (x, y, z) => {
+    const local = localSkyLightAt(x, y, z);
+    if (local === null || !skyRegion.has(skyCellKey(x, y, z))) return local;
+    const column = columnAt(x, z);
+    return Math.min(
+      column.water && y <= RIVER_LEVEL ? Math.max(0, 15 - (RIVER_LEVEL - y)) : 15,
+      y >= skyColumnOpen(x, z) ? 15 : skyLightLevels.get(key(x, y, z)) || 0,
+    );
+  };
   const smoothSkyLight = (p, n, fallback, center) => {
     if (!skyRegion.size) return fallback;
-    const lookup = nearSkyEdit ? skyLightAt : localSkyLightAt;
+    const lookup = nearSkyEdit ? regionSkyLightAt : localSkyLightAt;
     const axis = Math.abs(n[0]) > 0.99 ? 0 : Math.abs(n[1]) > 0.99 ? 1 : Math.abs(n[2]) > 0.99 ? 2 : -1;
     if (axis < 0) {
       const level = lookup(Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2]));
@@ -19804,7 +19824,18 @@ function worldStreamBudget() {
 function streamWorkerChunks(deadline) {
   let changed = false;
   while (chunkWorkers.done.length && performance.now() < deadline) {
-    const { key, data } = chunkWorkers.done.shift();
+    const { key, data, replace } = chunkWorkers.done.shift();
+    if (replace) {
+      const old = worldChunks.get(key);
+      if (!old) continue;
+      const start = performance.now();
+      worldChunks.set(key, uploadChunkMeshData(data));
+      destroyChunkMesh(old);
+      chunkMeshMs += performance.now() - start;
+      chunkMeshCount++;
+      changed = true;
+      continue;
+    }
     if (worldChunks.has(key)) continue;
     if (
       Math.abs(data.chunkX - meshedChunkX) > RENDER_CHUNK_RADIUS ||
@@ -20047,11 +20078,34 @@ function chunkWorkerSource() {
     'const sceneVoid = () => false, sceneWaterByChunk = new Map(), sceneWater = new Map();',
     'const worldHeightCache = new Map(), worldColumnCache = new Map();',
     'let placedBlocks = new Map(), placedByChunk = new Map(), removedBlocks = new Set(), removedByChunk = new Map();',
-    'let blockLightLevels = new Map(), engineBlockLight = true, nearBlockLight = false, skyRegion = { size: 0 };',
+    'let blockLightLevels = new Map(), engineBlockLight = true, nearBlockLight = false, nearSky = false, skyRegion = { size: 0, has: () => false }, skyLightLevels = new Map(), skyOpen = new Map();',
+    `const SKY_CELL = ${SKY_CELL}, skyCellKey = ${skyCellKey};`,
+    'const skyColumnOpen = (x, z) => skyOpen.get(x + "," + z) ?? -Infinity;',
     'let packIds = null, emissive = new Set(), activePackProperties = {};',
-    'const blockLightNearChunk = () => nearBlockLight, skyRegionNearChunk = () => false, skyLightAt = () => 15;',
+    'const blockLightNearChunk = () => nearBlockLight, skyRegionNearChunk = () => nearSky;',
     'const packBlockId = (type, fallback) => (packIds ? packIds[type] ?? 0 : fallback);',
     'const isEmissiveMaterial = material => emissive.has(material);',
+    `const workerColumns = new Map(), workerTrees = new Map();
+const physicsColumn = (x, z) => {
+  const k = x + ',' + z;
+  let column = workerColumns.get(k);
+  if (!column) {
+    const height = terrainHeight(x, z),
+      slope = Math.max(...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => Math.abs(height - terrainHeight(x + dx, z + dz))));
+    workerColumns.set(k, (column = terrainColumn(x, z, height, slope)));
+  }
+  return column;
+};
+const solidBlockAt = (x, y, z) => {
+  const k = x + ',' + y + ',' + z;
+  if (window.wgpuEndFrames.has(k) || placedBlocks.has(k)) return true;
+  if (removedBlocks.has(k)) return false;
+  const column = physicsColumn(x, z);
+  if (y <= column.height || (y === RIVER_LEVEL && column.ice)) return true;
+  const cx = Math.floor(x / CHUNK_SIZE), cz = Math.floor(z / CHUNK_SIZE), ck = cx + ',' + cz;
+  if (!workerTrees.has(ck)) workerTrees.set(ck, buildTreeBlocks(cx, cz, 1, physicsColumn));
+  return workerTrees.get(ck).has(k);
+};`,
     `const smoothRange = ${smoothRange};`,
     `const netherMaterial = ${netherMaterial};`,
     ...[
@@ -20094,9 +20148,15 @@ function chunkWorkerSource() {
   }
   blockLightLevels = new Map(job.blockLight);
   nearBlockLight = job.nearBlockLight;
-  skyRegion = { size: job.skyRegionSize };
+  nearSky = job.nearSky;
+  const nearCells = new Set(job.skyRegion);
+  skyRegion = { size: job.skyRegionSize, has: cell => nearCells.has(cell) };
+  skyLightLevels = new Map(job.skyLevels);
+  skyOpen = new Map(job.skyOpen);
   window.wgpuEndFrames = new Map(job.endFrames);
   window.wgpuPortals = { overworld: new Set(job.portals) };
+  workerTrees.clear();
+  if (workerColumns.size > 200000) workerColumns.clear();
   if (worldHeightCache.size > 200000) {
     worldHeightCache.clear();
     worldColumnCache.clear();
@@ -20136,10 +20196,10 @@ function chunkWorkerPool() {
         if (job.epoch !== chunkWorkerEpoch) return;
         const comma = job.key.indexOf(',');
         if (job.edits !== chunkEditStamp(+job.key.slice(0, comma), +job.key.slice(comma + 1))) {
-          if (!pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
+          if (!job.replace && !pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
           return;
         }
-        chunkWorkers.done.push({ key: job.key, data: data.data });
+        chunkWorkers.done.push({ key: job.key, data: data.data, replace: job.replace });
       };
       entry.worker.onerror = error => {
         console.warn('Chunk worker crashed', error.message);
@@ -20177,16 +20237,40 @@ function chunkWorkerEligible(chunkX, chunkZ) {
     window.wgpuDimension === 'overworld' &&
     CHUNK_SIZE === 16 &&
     !sceneVoid() &&
-    !sceneWaterByChunk.has(chunkX + ',' + chunkZ) &&
-    !skyRegionNearChunk(chunkX, chunkZ)
+    !sceneWaterByChunk.has(chunkX + ',' + chunkZ)
   );
 }
 
-function chunkWorkerSend(key, chunkX, chunkZ) {
+function chunkSkyJob(chunkX, chunkZ) {
+  const nearSky = skyRegionNearChunk(chunkX, chunkZ),
+    region = [],
+    levels = [],
+    open = [];
+  if (!nearSky) return { nearSky, skyRegion: region, skyLevels: levels, skyOpen: open, skyRegionSize: skyRegion.size };
+  const x0 = chunkX * CHUNK_SIZE - 2,
+    x1 = chunkX * CHUNK_SIZE + CHUNK_SIZE + 1,
+    z0 = chunkZ * CHUNK_SIZE - 2,
+    z1 = chunkZ * CHUNK_SIZE + CHUNK_SIZE + 1;
+  for (const cell of skyRegion) {
+    const parts = cell.split(','),
+      cx = +parts[0],
+      cz = +parts[2];
+    if ((cx + 1) * SKY_CELL > x0 && cx * SKY_CELL <= x1 && (cz + 1) * SKY_CELL > z0 && cz * SKY_CELL <= z1)
+      region.push(cell);
+  }
+  for (const [k, level] of skyLightLevels) {
+    const x = +k.slice(0, k.indexOf(',')),
+      z = +k.slice(k.lastIndexOf(',') + 1);
+    if (x >= x0 && x <= x1 && z >= z0 && z <= z1) levels.push([k, level]);
+  }
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) open.push([x + ',' + z, skyColumnOpen(x, z)]);
+  return { nearSky, skyRegion: region, skyLevels: levels, skyOpen: open, skyRegionSize: skyRegion.size };
+}
+function chunkWorkerSend(key, chunkX, chunkZ, replace = false) {
   const pool = chunkWorkerPool();
   if (!pool) return false;
   const target = pool.reduce((a, b) => (b.busy < a.busy ? b : a));
-  if (target.busy >= 2) return false;
+  if (target.busy >= (replace ? 4 : 2)) return false;
   const placed = [],
     removed = [];
   for (let cz = chunkZ - 2; cz <= chunkZ + 2; cz++)
@@ -20198,7 +20282,7 @@ function chunkWorkerSend(key, chunkX, chunkZ) {
     }
   const nearBlockLight = blockLightNearChunk(chunkX, chunkZ),
     id = ++chunkWorkers.nextId;
-  chunkWorkers.jobs.set(id, { key, epoch: chunkWorkerEpoch, edits: chunkEditStamp(chunkX, chunkZ) });
+  chunkWorkers.jobs.set(id, { key, replace, epoch: chunkWorkerEpoch, edits: chunkEditStamp(chunkX, chunkZ) });
   target.busy++;
   target.worker.postMessage({
     id,
@@ -20208,7 +20292,7 @@ function chunkWorkerSend(key, chunkX, chunkZ) {
     removed,
     nearBlockLight,
     blockLight: nearBlockLight ? [...blockLightLevels] : [],
-    skyRegionSize: skyRegion.size,
+    ...chunkSkyJob(chunkX, chunkZ),
     endFrames: [...(window.wgpuEndFrames || [])],
     portals: [...(window.wgpuPortals?.overworld || [])],
     config: target.configEpoch === chunkWorkerEpoch ? null : chunkWorkerConfig(),
@@ -22583,11 +22667,38 @@ let skyRegion = new Set(),
   eyeLight = [0, 240];
 const SKY_CELL = 16,
   skyCellKey = (x, y, z) => Math.floor(x / SKY_CELL) + ',' + Math.floor(y / SKY_CELL) + ',' + Math.floor(z / SKY_CELL);
+const treeTops = new Map();
+function treeTopAt(x, z, limit) {
+  const cx = Math.floor(x / CHUNK_SIZE),
+    cz = Math.floor(z / CHUNK_SIZE),
+    ck = cx + ',' + cz;
+  let tops = treeTops.get(ck);
+  if (!tops) {
+    if (treeTops.size > 64) treeTops.clear();
+    tops = new Map();
+    for (const position of buildTreeBlocks(cx, cz, 1, physicsColumn).keys()) {
+      const first = position.indexOf(','),
+        last = position.lastIndexOf(','),
+        column = position.slice(0, first) + position.slice(last),
+        y = +position.slice(first + 1, last),
+        list = tops.get(column);
+      if (list) list.push(y);
+      else tops.set(column, [y]);
+    }
+    treeTops.set(ck, tops);
+  }
+  let top = -Infinity;
+  for (const y of tops.get(x + ',' + z) || []) if (y <= limit && y > top) top = y;
+  return top;
+}
 function skyColumnOpen(x, z) {
   const k = x + ',' + z;
   if (skyOpenFrom.has(k)) return skyOpenFrom.get(k);
-  let y = physicsColumn(x, z).height + 24;
-  while (y > -64 && !solidBlockAt(x, y, z)) y--;
+  const column = physicsColumn(x, z),
+    chunk = Math.floor(x / CHUNK_SIZE) + ',' + Math.floor(z / CHUNK_SIZE);
+  let y = column.height + 24;
+  if (placedByChunk.get(chunk)?.size || removedByChunk.get(chunk)?.size) while (y > -64 && !solidBlockAt(x, y, z)) y--;
+  else y = Math.max(column.height, column.ice ? RIVER_LEVEL : -Infinity, treeTopAt(x, z, y));
   skyOpenFrom.set(k, y + 1);
   return y + 1;
 }
@@ -22609,7 +22720,7 @@ function skyLightAt(x, y, z) {
     return Math.min(cap, y >= skyColumnOpen(x, z) ? 15 : skyLightLevels.get(voxelKey(x, y, z)) || 0);
   return Math.min(cap, y > physicsColumn(x, z).height ? 15 : 0);
 }
-function rebuildSkyLighting(editX, editZ) {
+function rebuildSkyLighting(editX, editZ, editY) {
   const region = new Set(),
     changed = new Set();
   for (const key of [...removedBlocks, ...placedBlocks.keys()]) {
@@ -22626,30 +22737,63 @@ function rebuildSkyLighting(editX, editZ) {
     oldOpen = new Map();
   if (editX === undefined) skyOpenFrom.clear();
   else
-    for (const [dx, dz] of [[0, 0]]) {
-      const column = editX + dx + ',' + (editZ + dz);
+    for (const [x, z] of Array.isArray(editX) ? editX : [[editX, editZ]]) {
+      const column = x + ',' + z;
       if (skyOpenFrom.has(column)) {
         oldOpen.set(column, skyOpenFrom.get(column));
         skyOpenFrom.delete(column);
       }
     }
-  const next = new Map(),
+  const levels = new Map(),
     queue = [],
-    inRegion = (x, y, z) => region.has(skyCellKey(x, y, z));
-  for (const cell of region) {
+    regionIds = new Set(),
+    opens = new Map(),
+    cellId = (cx, cy, cz) => ((cx + 32768) * 1024 + cy + 512) * 65536 + cz + 32768,
+    voxelId = (x, y, z) => ((x + 524288) * 1024 + y + 512) * 1048576 + z + 524288,
+    inRegion = (x, y, z) =>
+      regionIds.has(cellId(Math.floor(x / SKY_CELL), Math.floor(y / SKY_CELL), Math.floor(z / SKY_CELL)));
+  const openAt = (x, z) => {
+    const id = (x + 524288) * 1048576 + z + 524288;
+    let open = opens.get(id);
+    if (open === undefined) opens.set(id, (open = skyColumnOpen(x, z)));
+    return open;
+  };
+  let work = region,
+    dirty = null;
+  if (typeof editX === 'number' && oldRegion.size) {
+    const ex = Math.floor(editX / SKY_CELL),
+      ez = Math.floor(editZ / SKY_CELL),
+      ey = editY === undefined ? null : Math.floor(editY / SKY_CELL);
+    const near = (cell, r) => {
+      const parts = cell.split(',');
+      return (
+        Math.abs(+parts[0] - ex) <= r && Math.abs(+parts[2] - ez) <= r && (ey === null || Math.abs(+parts[1] - ey) <= r)
+      );
+    };
+    let local = true;
+    for (const cell of region) if (!oldRegion.has(cell) && !near(cell, 1)) local = false;
+    for (const cell of oldRegion) if (!region.has(cell) && !near(cell, 1)) local = false;
+    if (local) {
+      work = new Set();
+      dirty = new Set();
+      for (const cell of region) {
+        if (near(cell, 2)) work.add(cell);
+        if (near(cell, 1)) dirty.add(cell);
+      }
+    }
+  }
+  for (const cell of work) {
+    const [cx, cy, cz] = cell.split(',').map(Number);
+    regionIds.add(cellId(cx, cy, cz));
+  }
+  for (const cell of work) {
     const [cx, cy, cz] = cell.split(',').map(Number);
     for (let x = cx * SKY_CELL; x < cx * SKY_CELL + SKY_CELL; x++)
       for (let z = cz * SKY_CELL; z < cz * SKY_CELL + SKY_CELL; z++) {
-        const open = skyColumnOpen(x, z),
+        const open = openAt(x, z),
           top = Math.min(
             cy * SKY_CELL + SKY_CELL - 1,
-            Math.max(
-              open,
-              skyColumnOpen(x + 1, z),
-              skyColumnOpen(x - 1, z),
-              skyColumnOpen(x, z + 1),
-              skyColumnOpen(x, z - 1),
-            ) - 1,
+            Math.max(open, openAt(x + 1, z), openAt(x - 1, z), openAt(x, z + 1), openAt(x, z - 1)) - 1,
           );
         for (let y = Math.max(open, cy * SKY_CELL); y <= top; y++) queue.push(x, y, z, 15);
         if (open >= cy * SKY_CELL && open < cy * SKY_CELL + SKY_CELL) queue.push(x, open, z, 15);
@@ -22674,15 +22818,27 @@ function rebuildSkyLighting(editX, editZ) {
       const nx = x + dx,
         ny = y + dy,
         nz = z + dz;
-      if (!inRegion(nx, ny, nz) || ny >= skyColumnOpen(nx, nz)) continue;
-      const key = voxelKey(nx, ny, nz),
+      if (ny >= openAt(nx, nz) || !inRegion(nx, ny, nz)) continue;
+      const id = voxelId(nx, ny, nz),
         value = level - 1;
-      if ((next.get(key) || 0) >= value) continue;
-      if (!solid.has(key)) solid.set(key, solidBlockAt(nx, ny, nz));
-      if (solid.get(key)) continue;
-      next.set(key, value);
+      if ((levels.get(id) || 0) >= value) continue;
+      let blocked = solid.get(id);
+      if (blocked === undefined) solid.set(id, (blocked = solidBlockAt(nx, ny, nz)));
+      if (blocked) continue;
+      levels.set(id, value);
       queue.push(nx, ny, nz, value);
     }
+  }
+  const next = new Map();
+  if (dirty)
+    for (const [key, value] of oldLevels)
+      if (!dirty.has(skyCellKey(...key.split(',').map(Number)))) next.set(key, value);
+  for (const [id, value] of levels) {
+    const z = (id % 1048576) - 524288,
+      rest = Math.floor(id / 1048576),
+      x = Math.floor(rest / 1024) - 524288,
+      y = (rest % 1024) - 512;
+    if (!dirty || dirty.has(skyCellKey(x, y, z))) next.set(voxelKey(x, y, z), value);
   }
   const mark = (x, z) => {
     for (const [dx, dz] of [
@@ -22935,7 +23091,7 @@ function mineBlock() {
     if (placedBlocks.has(key)) {
       placedBlocks.delete(key);
       placedByChunk.get(chunkKey)?.delete(key);
-      rebuildChunksAround(x, z);
+      rebuildChunksAround(x, z, y);
       return;
     }
     if (!removedBlocks.has(key) && (mesh?.plants.has(key) || solidBlockAt(x, y, z))) {
@@ -22950,7 +23106,7 @@ function mineBlock() {
         removedBlocks.add(removed);
         removedByChunk.get(chunkKey).add(removed);
       }
-      rebuildChunksAround(x, z);
+      rebuildChunksAround(x, z, y);
       return;
     }
     const axis = next[0] <= next[1] && next[0] <= next[2] ? 0 : next[1] <= next[2] ? 1 : 2;
@@ -22959,44 +23115,53 @@ function mineBlock() {
     next[axis] += delta[axis];
   }
 }
-function rebuildBlockLighting() {
-  const next = new Map(),
-    queue = [],
-    occupied = new Map(),
-    changed = new Set();
-  const directions = [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 1, 0],
-    [0, -1, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-  ];
-  for (const [key, type] of placedBlocks) {
-    if (type !== 'glowstone' && type !== 'sea_lantern') continue;
-    next.set(key, 15);
-    queue.push([...key.split(',').map(Number), 15]);
+let blockLightSources = '';
+function rebuildBlockLighting(editX, editZ) {
+  const sources = [];
+  for (const [key, type] of placedBlocks) if (type === 'glowstone' || type === 'sea_lantern') sources.push(key);
+  if (window.wgpuDimension === 'overworld') for (const key of window.wgpuPortals?.overworldEnd || []) sources.push(key);
+  const signature = window.wgpuDimension + '|' + sources.join('|');
+  if (editX !== undefined && signature === blockLightSources) {
+    let near = false;
+    for (const key of sources) {
+      const parts = key.split(',');
+      if (Math.abs(+parts[0] - editX) + Math.abs(+parts[2] - editZ) <= 16) near = true;
+    }
+    if (!near) return new Set();
   }
-  if (window.wgpuDimension === 'overworld')
-    for (const key of window.wgpuPortals?.overworldEnd || []) {
-      next.set(key, 15);
-      queue.push([...key.split(',').map(Number), 15]);
-    }
-  for (let head = 0; head < queue.length; head++) {
-    const [x, y, z, level] = queue[head];
+  blockLightSources = signature;
+  const changed = new Set(),
+    levels = new Map(),
+    occupied = new Map(),
+    queue = [],
+    voxelId = (x, y, z) => ((x + 524288) * 1024 + y + 512) * 1048576 + z + 524288;
+  for (const key of sources) {
+    const [x, y, z] = key.split(',').map(Number);
+    levels.set(voxelId(x, y, z), 15);
+    queue.push(x, y, z, 15);
+  }
+  for (let head = 0; head < queue.length; head += 4) {
+    const level = queue[head + 3];
     if (level <= 1) continue;
-    for (const [dx, dy, dz] of directions) {
-      const nx = x + dx,
-        ny = y + dy,
-        nz = z + dz,
-        key = voxelKey(nx, ny, nz),
+    for (let d = 0; d < 6; d++) {
+      const nx = queue[head] + (d === 0 ? 1 : d === 1 ? -1 : 0),
+        ny = queue[head + 1] + (d === 2 ? 1 : d === 3 ? -1 : 0),
+        nz = queue[head + 2] + (d === 4 ? 1 : d === 5 ? -1 : 0),
+        id = voxelId(nx, ny, nz),
         value = level - 1;
-      if ((next.get(key) || 0) >= value) continue;
-      if (!occupied.has(key)) occupied.set(key, solidBlockAt(nx, ny, nz));
-      if (occupied.get(key)) continue;
-      next.set(key, value);
-      queue.push([nx, ny, nz, value]);
+      if ((levels.get(id) || 0) >= value) continue;
+      let blocked = occupied.get(id);
+      if (blocked === undefined) occupied.set(id, (blocked = solidBlockAt(nx, ny, nz)));
+      if (blocked) continue;
+      levels.set(id, value);
+      queue.push(nx, ny, nz, value);
     }
+  }
+  const next = new Map();
+  for (const [id, value] of levels) {
+    const z = (id % 1048576) - 524288,
+      rest = Math.floor(id / 1048576);
+    next.set(voxelKey(Math.floor(rest / 1024) - 524288, (rest % 1024) - 512, z), value);
   }
   const mark = key => {
     const [x, , z] = key.split(',').map(Number);
@@ -23051,6 +23216,11 @@ function processChunkRebuilds(budgetMs = 4) {
   const deadline = performance.now() + budgetMs;
   let done = false;
   for (const key of pendingChunkRebuilds) {
+    if (rebuildChunkInWorker(key)) {
+      pendingChunkRebuilds.delete(key);
+      continue;
+    }
+    if (chunkWorkerPool() && chunkWorkerEligible(...key.split(',').map(Number))) continue;
     pendingChunkRebuilds.delete(key);
     rebuildChunkNow(key);
     done = true;
@@ -23058,10 +23228,18 @@ function processChunkRebuilds(budgetMs = 4) {
   }
   if (done) refreshVisibleChunkMeshes();
 }
-function rebuildChunksAround(x, z) {
+function rebuildChunkInWorker(key) {
+  if (!worldChunks.has(key)) return false;
+  const [chunkX, chunkZ] = key.split(',').map(Number);
+  if (!chunkWorkerEligible(chunkX, chunkZ) || !chunkWorkerPool()) return false;
+  dropMeshJob(key);
+  return chunkWorkerSend(key, chunkX, chunkZ, true);
+}
+function rebuildChunksAround(x, z, y) {
   collisionTrees.clear();
-  const touched = rebuildBlockLighting();
-  for (const key of rebuildSkyLighting(x, z)) touched.add(key);
+  treeTops.clear();
+  const touched = rebuildBlockLighting(x, z);
+  for (const key of rebuildSkyLighting(x, z, y)) touched.add(key);
   for (const [dx, dz] of [
     [0, 0],
     [1, 0],
@@ -23083,7 +23261,7 @@ function rebuildChunksAround(x, z) {
     noteChunkEdit(key);
     if (immediate.has(key)) {
       pendingChunkRebuilds.delete(key);
-      rebuildChunkNow(key);
+      if (!rebuildChunkInWorker(key)) rebuildChunkNow(key);
     } else pendingChunkRebuilds.add(key);
   }
   refreshVisibleChunkMeshes();
@@ -23125,7 +23303,7 @@ function placeBlock() {
       const chunkKey = Math.floor(target[0] / CHUNK_SIZE) + ',' + Math.floor(target[2] / CHUNK_SIZE);
       if (!placedByChunk.has(chunkKey)) placedByChunk.set(chunkKey, new Set());
       placedByChunk.get(chunkKey).add(targetKey);
-      rebuildChunksAround(target[0], target[2]);
+      rebuildChunksAround(target[0], target[2], target[1]);
       return;
     }
     previous = [x, y, z];
@@ -28339,6 +28517,7 @@ function applySceneWorld() {
   worldHeightCache.clear();
   worldColumnCache.clear();
   collisionTrees.clear();
+  treeTops.clear();
   blockLightLevels = new Map();
   skyRegion = new Set();
   skyLightLevels = new Map();
@@ -28476,6 +28655,7 @@ const DH_CHUNKS = 900,
   DH_BATCH = 8,
   DH_SPLIT = [0, 3.5, 3.25, 2, 1.5, 7.1, 3.6, 1.225, 1],
   DH_MAX_QUADS = 65536,
+  DH_PLANT_DISTANCE = 400 * 16,
   DH_VERTEX_BYTES = 24;
 const DH_MATERIAL = {
   grass: 13,
@@ -28742,6 +28922,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     height = max(height, RIVER_LEVEL);
   }
   result[id.x] = (u32(i32(height) + 1024) & 0x7ffu) | (surface << 11u) | (select(0u, 1u, water) << 14u) |
+    (select(0u, 1u, biome == 1) << 15u) |
     (u32(clamp(forest, 0.0, 1.0) * 255.0) << 16u);
 }`;
 }
@@ -28831,6 +29012,13 @@ function dhBlockColors() {
     oakLog: get('oak_log', [109, 85, 50]),
     birchLog: get('birch_log', [216, 215, 210]),
     spruceLog: get('spruce_log', [58, 37, 16]),
+    shortGrass: tint(get('short_grass', [120, 120, 120]), [145 / 255, 189 / 255, 89 / 255]),
+    fern: tint(get('fern', [110, 110, 110]), [145 / 255, 189 / 255, 89 / 255]),
+    poppy: get('poppy', [200, 40, 30]),
+    dandelion: get('dandelion', [240, 210, 40]),
+    oxeyeDaisy: get('oxeye_daisy', [230, 230, 220]),
+    cornflower: get('cornflower', [70, 100, 220]),
+    deadBush: get('dead_bush', [120, 85, 45]),
   };
   return dh.colors;
 }
@@ -29052,6 +29240,11 @@ function dhMeshTile(tile, data, offset) {
       minY = Math.min(minY, low);
       maxY = Math.max(maxY, high);
     });
+  if (tile.distance < DH_PLANT_DISTANCE)
+    dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
+      minY = Math.min(minY, low);
+      maxY = Math.max(maxY, high);
+    });
   const opaqueQuads = quads,
     waterY = RIVER_LEVEL + 0.875,
     waterColor = dhPackColor(colors.water);
@@ -29102,7 +29295,10 @@ function dhWorkerSource() {
     `const DH_MATERIAL = ${JSON.stringify(DH_MATERIAL)}, DH_SURFACES = ${JSON.stringify(DH_SURFACES)};`,
     `const DH_TREE_LEVELS = ${DH_TREE_LEVELS}, DH_CHUNK = ${DH_CHUNK}, DH_SPAWN = ${JSON.stringify(DH_SPAWN)};`,
     String(hashNoise),
+    String(gradientNoise),
     String(dhMeshTrees),
+    String(dhMeshPlants),
+    `const DH_PLANT_DISTANCE = ${DH_PLANT_DISTANCE};`,
     `const dhPackColor = ${dhPackColor};`,
     `const DH_NORMALS = ${JSON.stringify(DH_NORMALS)};`,
     'const dh = {};',
@@ -29178,6 +29374,47 @@ function dhSendToWorkers() {
   return true;
 }
 
+function dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, grow) {
+  const packed = {};
+  const paint = name => (packed[name] ??= dhPackColor(colors[name]));
+  const up = DH_NORMALS.up,
+    flowers = ['poppy', 'dandelion', 'oxeyeDaisy', 'cornflower'],
+    scale = s <= 4 ? 1 : Math.min(3, s / 4);
+  const cross = (x, y, z, width, height, color) => {
+    const a = x + 0.5 - width / 2,
+      b = x + 0.5 + width / 2,
+      c = z + 0.5 - width / 2,
+      d = z + 0.5 + width / 2,
+      top = y + height;
+    quad(a, y, c, b, y, d, b, top, d, a, top, c, up, color, DH_MATERIAL.grass);
+    quad(b, y, d, a, y, c, a, top, c, b, top, d, up, color, DH_MATERIAL.grass);
+    quad(b, y, c, a, y, d, a, top, d, b, top, c, up, color, DH_MATERIAL.grass);
+    quad(a, y, d, b, y, c, b, top, c, a, top, d, up, color, DH_MATERIAL.grass);
+    grow(y, top);
+  };
+  for (let j = 0; j < DH_TILE; j++)
+    for (let i = 0; i < DH_TILE; i++) {
+      const value = at(i, j),
+        ground = (value >> 11) & 7,
+        desert = (value >> 15) & 1;
+      if ((ground !== 0 && !(ground === 1 && desert)) || (value >> 14) & 1) continue;
+      const x = tile.x0 + i * s + (s > 1 ? Math.floor(hashNoise(i + tile.x0, j + tile.z0, 0x5a1d) * s) : 0),
+        z = tile.z0 + j * s + (s > 1 ? Math.floor(hashNoise(j + tile.z0, i + tile.x0, 0x2b7c) * s) : 0),
+        y = s === 1 ? heightOf(value) + 1 : topOf(value),
+        chance = hashNoise(x, z, 0x958c);
+      if (ground === 1) {
+        if (chance < 0.014 * Math.max(1, s)) cross(x, y, z, 0.8 * scale, 0.7 * scale, paint('deadBush'));
+        continue;
+      }
+      if (chance > 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392))) continue;
+      const kind = hashNoise(x, z, 0x115e),
+        forest = ((value >>> 16) & 255) / 255;
+      if (kind < 0.055)
+        cross(x, y, z, 0.4 * scale, 0.6 * scale, paint(flowers[Math.floor(hashNoise(x, z, 0x715a) * flowers.length)]));
+      else if (kind < 0.19) cross(x, y, z, 0.8 * scale, 1.6 * scale, paint('shortGrass'));
+      else cross(x, y, z, 0.75 * scale, 0.55 * scale, paint(forest > 0.5 && kind > 0.65 ? 'fern' : 'shortGrass'));
+    }
+}
 function dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, grow) {
   const box = (x0, y0, z0, x1, y1, z1, color, material) => {
     if (y1 <= y0) return;

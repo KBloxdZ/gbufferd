@@ -79,6 +79,7 @@ function applySceneWorld() {
   worldHeightCache.clear();
   worldColumnCache.clear();
   collisionTrees.clear();
+  treeTops.clear();
   blockLightLevels = new Map();
   skyRegion = new Set();
   skyLightLevels = new Map();

@@ -467,9 +467,18 @@ function* createChunkMeshDataSteps(chunkX, chunkZ) {
       y > column.height ? 15 : 0,
     );
   };
+  const regionSkyLightAt = (x, y, z) => {
+    const local = localSkyLightAt(x, y, z);
+    if (local === null || !skyRegion.has(skyCellKey(x, y, z))) return local;
+    const column = columnAt(x, z);
+    return Math.min(
+      column.water && y <= RIVER_LEVEL ? Math.max(0, 15 - (RIVER_LEVEL - y)) : 15,
+      y >= skyColumnOpen(x, z) ? 15 : skyLightLevels.get(key(x, y, z)) || 0,
+    );
+  };
   const smoothSkyLight = (p, n, fallback, center) => {
     if (!skyRegion.size) return fallback;
-    const lookup = nearSkyEdit ? skyLightAt : localSkyLightAt;
+    const lookup = nearSkyEdit ? regionSkyLightAt : localSkyLightAt;
     const axis = Math.abs(n[0]) > 0.99 ? 0 : Math.abs(n[1]) > 0.99 ? 1 : Math.abs(n[2]) > 0.99 ? 2 : -1;
     if (axis < 0) {
       const level = lookup(Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2]));
