@@ -215,17 +215,20 @@ Any other world hands the columns over itself with `distantColumns`. GBufferd as
 ```js
 api.registerHooks({
   // the top block of a column decides its colour, like in Distant Horizons
-  distantPalette: () => ['grass', 'stone', { color: [214, 200, 150], material: 'sand' }, { color: 0xf0f4f8, side: [120, 120, 120], material: 'snow' }],
+  distantPalette: () => ['grass', 'stone', 'oak_leaves', 'oak_log', { color: [214, 200, 150], material: 'sand' }],
   distantColumns: ({ x, z, step, side }) => {
     const height = new Int16Array(side * side), block = new Uint8Array(side * side), water = new Float32Array(side * side).fill(NaN);
+    const layers = new Array(side * side);
     for (let j = 0; j < side; j++)
       for (let i = 0; i < side; i++) {
         const k = j * side + i, top = myHeight(x + (i + 0.5) * step, z + (j + 0.5) * step);
         height[k] = top;
         block[k] = top > 100 ? 1 : 0;
         if (top < 62) water[k] = 62.875;
+        const crown = myTreeCrown(x + (i + 0.5) * step, z + (j + 0.5) * step);
+        if (crown) layers[k] = [[crown.bottom, crown.top, 2], [top + 1, crown.bottom - 1, 3]];
       }
-    return { height, block, water }; // or a promise of it, or null for an empty tile
+    return { height, block, water, layers }; // or a promise of it, or null for an empty tile
   },
   distantRevision: () => worldVersion, // raise it and every tile is built again
 });
@@ -237,6 +240,7 @@ api.registerHooks({
 | `height` | y of the top block of every column. For `step` above 1 the highest block in the column looks best |
 | `block` | index into `distantPalette()` (0 when left out) |
 | `water` | y of the water surface, `NaN` or `null` where there is none |
+| `layers` | optional, any number of extra solid spans per column on top of the ground: tree crowns, overhangs, bridges, floating islands, buildings. Either an array with one entry per column, each a list of `[bottom, top, block]` (both y inclusive, `block` is a palette index), or flat arrays `{ start, bottom, top, block }` where the spans of column `k` are `start[k]` to `start[k + 1] - 1`. Faces that touch the ground or another span are left out |
 | palette entry | a block name GBufferd knows (`'grass'`, `'stone'`, `'sand'`, `'snow'`, `'oak_leaves'`, ...) or `{ block?, color?, side?, material? }`. `color` and `side` are `[r, g, b]` from 0 to 255 or `0xRRGGBB`; `side` is the colour of the walls; `material` is a block name or a Distant Horizons material id and tells the pack how to shade it (leaves wave, water reflects, ...) |
 
 `distantColumns` runs on your page's main thread, two tiles at a time. Keep it fast or answer with a promise from

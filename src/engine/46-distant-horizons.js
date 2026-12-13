@@ -80,8 +80,27 @@ function dhHostPalette() {
       : Number.isFinite(value)
         ? [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255]
         : null;
+  const guess = name =>
+    DH_MATERIAL[name] ??
+    (/leaves/.test(name)
+      ? DH_MATERIAL.leaves
+      : /log|wood|planks|stem/.test(name)
+        ? DH_MATERIAL.wood
+        : /sand/.test(name)
+          ? DH_MATERIAL.sand
+          : /snow/.test(name)
+            ? DH_MATERIAL.snow
+            : /ice/.test(name)
+              ? DH_MATERIAL.ice
+              : /water/.test(name)
+                ? DH_MATERIAL.water
+                : /dirt|gravel|mud|clay/.test(name)
+                  ? DH_MATERIAL.dirt
+                  : /grass|moss/.test(name)
+                    ? DH_MATERIAL.grass
+                    : undefined);
   const material = (value, fallback) =>
-    Number.isFinite(value) ? value : (DH_MATERIAL[value] ?? DH_MATERIAL[fallback] ?? DH_MATERIAL.stone);
+    Number.isFinite(value) ? value : (guess(value || '') ?? guess(fallback || '') ?? DH_MATERIAL.stone);
   dh.palette = list.map(entry => {
     const e = typeof entry === 'string' ? { block: entry } : entry || {},
       name = e.block,
@@ -89,7 +108,10 @@ function dhHostPalette() {
         name === 'grass'
           ? colors.grass
           : name
-            ? colors[name] || (average[name] || average[name + '_top'])?.map(v => v / 255)
+            ? colors[name] ||
+              colors[name.replace(/_(\w)/g, (_, c) => c.toUpperCase())] ||
+              (/leaves/.test(name) ? colors.leaves : null) ||
+              (average[name] || average[name + '_top'])?.map(v => v / 255)
             : null,
       top = rgb(e.color) || known || colors.stone,
       side = rgb(e.side) || (name === 'grass' ? colors.dirt : top),
@@ -118,9 +140,32 @@ function dhHostColumns(source, tile) {
       heights[j * DH_SIDE + i] = height(request.x + (i + 0.5) * step, request.z + (j + 0.5) * step);
   return { height: heights };
 }
+function dhHostSpans(layers) {
+  const starts = new Uint32Array(DH_SAMPLES + 1),
+    spans = [];
+  const clampY = y => Math.max(-1023, Math.min(1023, Math.floor(y)));
+  const push = (bottom, top, block) => {
+    if (!Number.isFinite(bottom) || !Number.isFinite(top) || top < bottom) return;
+    spans.push(((clampY(bottom) + 1024) | ((clampY(top + 1) + 1024) << 16)) >>> 0, block >>> 0);
+  };
+  for (let k = 0; k < DH_SAMPLES; k++) {
+    starts[k] = spans.length / 2;
+    if (!layers) continue;
+    if (Array.isArray(layers))
+      for (const span of layers[k] || []) push(span.bottom ?? span[0], span.top ?? span[1], span.block ?? span[2] ?? 0);
+    else if (layers.start)
+      for (let n = layers.start[k]; n < layers.start[k + 1]; n++)
+        push(layers.bottom[n], layers.top[n], layers.block?.[n] ?? 0);
+  }
+  starts[DH_SAMPLES] = spans.length / 2;
+  return { starts, spans };
+}
 function dhHostWords(result) {
-  const words = new Uint32Array(DH_SAMPLES * 2),
+  const { starts, spans } = dhHostSpans(result.layers),
+    words = new Uint32Array(DH_SAMPLES * 3 + 1 + spans.length),
     water = new Float32Array(words.buffer, DH_SAMPLES * 4, DH_SAMPLES);
+  words.set(starts, DH_SAMPLES * 2);
+  words.set(spans, DH_SAMPLES * 3 + 1);
   for (let k = 0; k < DH_SAMPLES; k++) {
     const raw = Math.floor(result.height?.[k]),
       h = Number.isFinite(raw) ? Math.max(-1023, Math.min(1022, raw)) : -1023,
@@ -505,7 +550,8 @@ function dhMeshTile(tile, data, offset) {
   const host = tile.host ? dhHostPalette() : null,
     hostWater = host ? new Float32Array(data.buffer, data.byteOffset + (offset + DH_SAMPLES) * 4, DH_SAMPLES) : null,
     kindOf = v => (host ? v >>> 16 : (v >> 11) & 7),
-    hostEntry = v => host[v >>> 16] || host[0] || { top: [0x7f7f7f, 2], side: [-Infinity, Infinity, 0x7f7f7f, 2] };
+    entryOf = block => host[block] || host[0] || { top: [0x7f7f7f, 2], side: [-Infinity, Infinity, 0x7f7f7f, 2] },
+    hostEntry = v => entryOf(v >>> 16);
   const heightOf = v => (v & 0x7ff) - 1024;
   const topOf = v => heightOf(v) + 1;
   const vertex = (o, x, y, z, normal, color, material) => {
@@ -566,17 +612,19 @@ function dhMeshTile(tile, data, offset) {
       [-Infinity, grassy ? top - 4 : top - 1, colors.stone, DH_MATERIAL.stone],
     ].map(([low, high, color, material]) => [low, high, dhPackColor(color), material]);
   };
+  const sideQuad = (side, x0, z0, x1, z1, y0, y1, packed, material) => {
+    if (side === 0) quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, DH_NORMALS.west, packed, material);
+    else if (side === 1) quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, DH_NORMALS.east, packed, material);
+    else if (side === 2) quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, DH_NORMALS.north, packed, material);
+    else quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, DH_NORMALS.south, packed, material);
+  };
   const wall = (side, x0, z0, x1, z1, top, bottom, value) => {
     if (top <= bottom) return;
     const surface = DH_SURFACES[(value >> 11) & 7] || 'stone';
     for (const [low, high, packed, material] of host ? [hostEntry(value).side] : wallSegments(surface, top)) {
       const y0 = Math.max(bottom, low),
         y1 = Math.min(top, high);
-      if (y1 <= y0) continue;
-      if (side === 0) quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, DH_NORMALS.west, packed, material);
-      else if (side === 1) quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, DH_NORMALS.east, packed, material);
-      else if (side === 2) quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, DH_NORMALS.north, packed, material);
-      else quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, DH_NORMALS.south, packed, material);
+      if (y1 > y0) sideQuad(side, x0, z0, x1, z1, y0, y1, packed, material);
     }
   };
   // top faces: runs along x, runs with the same span and key in the next row grow into one rectangle
@@ -689,6 +737,80 @@ function dhMeshTile(tile, data, offset) {
           runValue = value;
         }
       }
+    }
+  }
+  if (host && data.length > offset + DH_SAMPLES * 3 + 1) {
+    const startAt = offset + DH_SAMPLES * 2,
+      spanAt = offset + DH_SAMPLES * 3 + 1,
+      first = (i, j) => data[startAt + (j + 1) * DH_SIDE + (i + 1)],
+      last = (i, j) => data[startAt + (j + 1) * DH_SIDE + (i + 2)],
+      low = n => (data[spanAt + 2 * n] & 0xffff) - 1024,
+      high = n => (data[spanAt + 2 * n] >>> 16) - 1024,
+      blockOf = n => data[spanAt + 2 * n + 1];
+    const covered = (i, j, y) => {
+      if (y < topOf(at(i, j))) return true;
+      for (let n = first(i, j), end = last(i, j); n < end; n++) if (low(n) <= y && y < high(n)) return true;
+      return false;
+    };
+    const open = (i, j, y0, y1) => {
+      let parts = [[Math.max(y0, topOf(at(i, j))), y1]];
+      for (let n = first(i, j), end = last(i, j); n < end && parts.length; n++) {
+        const a = low(n),
+          b = high(n),
+          next = [];
+        for (const [p0, p1] of parts) {
+          if (b <= p0 || a >= p1) next.push([p0, p1]);
+          else {
+            if (a > p0) next.push([p0, a]);
+            if (b < p1) next.push([b, p1]);
+          }
+        }
+        parts = next;
+      }
+      return parts.filter(([p0, p1]) => p1 > p0);
+    };
+    const flat = (up, y, block, start, end, j) => {
+      const x0 = tile.x0 + start * s,
+        x1 = tile.x0 + end * s,
+        z0 = tile.z0 + j * s,
+        z1 = z0 + s,
+        entry = entryOf(block);
+      if (up) quad(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0, DH_NORMALS.up, entry.top[0], entry.top[1]);
+      else quad(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1, DH_NORMALS.down, entry.side[2], entry.side[3]);
+    };
+    for (let j = 0; j < DH_TILE; j++) {
+      const runs = new Map();
+      for (let i = 0; i <= DH_TILE; i++) {
+        const here = new Map();
+        if (i < DH_TILE)
+          for (let n = first(i, j), end = last(i, j); n < end; n++) {
+            const a = low(n),
+              b = high(n),
+              block = blockOf(n);
+            minY = Math.min(minY, a);
+            maxY = Math.max(maxY, b);
+            if (!covered(i, j, b)) here.set((b + 1024) * 2 + 1 + block * 4096, [true, b, block]);
+            if (!covered(i, j, a - 1)) here.set((a + 1024) * 2 + block * 4096, [false, a, block]);
+          }
+        for (const [key, run] of runs)
+          if (!here.has(key)) {
+            flat(run[0], run[1], run[2], run[3], i, j);
+            runs.delete(key);
+          }
+        for (const [key, face] of here) if (!runs.has(key)) runs.set(key, [...face, i]);
+      }
+      for (let i = 0; i < DH_TILE; i++)
+        for (let n = first(i, j), end = last(i, j); n < end; n++) {
+          const entry = entryOf(blockOf(n)),
+            x0 = tile.x0 + i * s,
+            z0 = tile.z0 + j * s;
+          for (let side = 0; side < 4; side++) {
+            const ni = i + (side === 0 ? -1 : side === 1 ? 1 : 0),
+              nj = j + (side === 2 ? -1 : side === 3 ? 1 : 0);
+            for (const [y0, y1] of open(ni, nj, low(n), high(n)))
+              sideQuad(side, x0, z0, x0 + s, z0 + s, y0, y1, entry.side[2], entry.side[3]);
+          }
+        }
     }
   }
   if (!host && tile.level < DH_TREE_LEVELS)
@@ -805,7 +927,7 @@ function dhSendToWorkers() {
     const { tile, data, offset } = dh.meshQueue.shift();
     if (dh.tiles.get(tile.key) !== tile || tile.state !== 'generating') continue;
     const id = (dh.jobId = (dh.jobId || 0) + 1),
-      slice = data.slice(offset, offset + (tile.host ? 2 : 1) * DH_SAMPLES);
+      slice = tile.host ? data : data.slice(offset, offset + DH_SAMPLES);
     dh.jobs.set(id, { tile, generation: dh.generation });
     target.busy++;
     target.worker.postMessage(
