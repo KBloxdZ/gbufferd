@@ -5474,18 +5474,22 @@ const END_PORTAL_FACES = [
     ],
   ],
 ];
+const endPortalWarmed = new WeakSet();
 function renderEndPortals(eye, now) {
   if (GB.state.active || !endPortalTexture) return;
-  const set =
+  let set =
     window.wgpuDimension === 'overworld'
       ? window.wgpuPortals.overworldEnd
       : window.wgpuDimension === 'end'
         ? window.wgpuPortals.end
         : null;
-  if (!set?.size) return;
   const resolved = resolveIrisProgram(gbufferPrograms, 'gbuffers_block'),
     program = resolved?.program;
   if (!program) return;
+  if (!set?.size) {
+    if (window.wgpuDimension !== 'overworld' || endPortalWarmed.has(program)) return;
+    set = new Set(['0,3000,0']);
+  }
   const vanilla = window.wgpuPackBlockProgram === false,
     shift = ((now % 3600) * 0.01) % 1,
     gameTime = ((now * WORLD_TICKS_PER_SECOND) % 24000) / 24000;
@@ -5542,6 +5546,7 @@ function renderEndPortals(eye, now) {
     }
   }
   if (!indices.length) return;
+  endPortalWarmed.add(program);
   endPortalMesh = uploadVanillaSkyMesh(vertices, indices, endPortalMesh);
   const targets = activePassTargets[resolved.name] || [0];
   attachColorTargets(targets, colortexCurrent, true);
@@ -7769,6 +7774,7 @@ function spawnParticleVertices(time) {
   }
   return { puffs, sparks };
 }
+const spawnParticlesWarmed = new WeakSet();
 function renderSpawnButton(eye, now) {
   if (GB.state.active || sceneVoid() || window.wgpuDimension !== 'overworld' || !spawnButton) return;
   if (!spawnButtonTextures) {
@@ -7798,7 +7804,34 @@ function renderSpawnButton(eye, now) {
   }
   const time = performance.now() / 1000;
   updateSpawnParticles(time);
-  if (!spawnParticles.length) return;
+  if (!spawnParticles.length) {
+    if (spawnParticlesWarmed.has(gbufferPrograms)) return;
+    spawnParticlesWarmed.add(gbufferPrograms);
+    const v = [],
+      idx = [],
+      at = [0, -3000, 0];
+    dragonQuad(
+      v,
+      idx,
+      [at, at, at, at],
+      [0, 1, 0],
+      [
+        [0, 1],
+        [0, 0],
+        [1, 0],
+        [1, 1],
+      ],
+      [[1, 1, 1, 0]],
+      [248, 248],
+    );
+    spawnButtonMeshes.warm = uploadVanillaSkyMesh(v, idx, spawnButtonMeshes.warm);
+    dragonDraw(
+      { vanilla, name: 'gbuffers_particles', mode: 0, mesh: spawnButtonMeshes.warm, texture: whiteTexture, stage: 19 },
+      eye,
+      now,
+    );
+    return;
+  }
   if (!dragonTextures) {
     loadDragonTextures();
     return;
@@ -20197,7 +20230,10 @@ function chunkWorkerPool() {
         if (job.epoch !== chunkWorkerEpoch) return;
         const comma = job.key.indexOf(',');
         if (job.edits !== chunkEditStamp(+job.key.slice(0, comma), +job.key.slice(comma + 1))) {
-          if (!job.replace && !pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
+          if (!job.replace) {
+            if (!pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
+          } else if (![...chunkWorkers.jobs.values()].some(other => other.replace && other.key === job.key))
+            pendingChunkRebuilds.add(job.key);
           return;
         }
         chunkWorkers.done.push({ key: job.key, data: data.data, replace: job.replace });

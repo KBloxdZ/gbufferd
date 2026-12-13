@@ -344,6 +344,7 @@ function spawnParticleVertices(time) {
   }
   return { puffs, sparks };
 }
+const spawnParticlesWarmed = new WeakSet();
 function renderSpawnButton(eye, now) {
   if (GB.state.active || sceneVoid() || window.wgpuDimension !== 'overworld' || !spawnButton) return;
   if (!spawnButtonTextures) {
@@ -373,7 +374,34 @@ function renderSpawnButton(eye, now) {
   }
   const time = performance.now() / 1000;
   updateSpawnParticles(time);
-  if (!spawnParticles.length) return;
+  if (!spawnParticles.length) {
+    if (spawnParticlesWarmed.has(gbufferPrograms)) return;
+    spawnParticlesWarmed.add(gbufferPrograms);
+    const v = [],
+      idx = [],
+      at = [0, -3000, 0];
+    dragonQuad(
+      v,
+      idx,
+      [at, at, at, at],
+      [0, 1, 0],
+      [
+        [0, 1],
+        [0, 0],
+        [1, 0],
+        [1, 1],
+      ],
+      [[1, 1, 1, 0]],
+      [248, 248],
+    );
+    spawnButtonMeshes.warm = uploadVanillaSkyMesh(v, idx, spawnButtonMeshes.warm);
+    dragonDraw(
+      { vanilla, name: 'gbuffers_particles', mode: 0, mesh: spawnButtonMeshes.warm, texture: whiteTexture, stage: 19 },
+      eye,
+      now,
+    );
+    return;
+  }
   if (!dragonTextures) {
     loadDragonTextures();
     return;

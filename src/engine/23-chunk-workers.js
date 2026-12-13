@@ -130,7 +130,10 @@ function chunkWorkerPool() {
         if (job.epoch !== chunkWorkerEpoch) return;
         const comma = job.key.indexOf(',');
         if (job.edits !== chunkEditStamp(+job.key.slice(0, comma), +job.key.slice(comma + 1))) {
-          if (!job.replace && !pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
+          if (!job.replace) {
+            if (!pendingChunkKeys.includes(job.key)) pendingChunkKeys.unshift(job.key);
+          } else if (![...chunkWorkers.jobs.values()].some(other => other.replace && other.key === job.key))
+            pendingChunkRebuilds.add(job.key);
           return;
         }
         chunkWorkers.done.push({ key: job.key, data: data.data, replace: job.replace });

@@ -573,18 +573,22 @@ const END_PORTAL_FACES = [
     ],
   ],
 ];
+const endPortalWarmed = new WeakSet();
 function renderEndPortals(eye, now) {
   if (GB.state.active || !endPortalTexture) return;
-  const set =
+  let set =
     window.wgpuDimension === 'overworld'
       ? window.wgpuPortals.overworldEnd
       : window.wgpuDimension === 'end'
         ? window.wgpuPortals.end
         : null;
-  if (!set?.size) return;
   const resolved = resolveIrisProgram(gbufferPrograms, 'gbuffers_block'),
     program = resolved?.program;
   if (!program) return;
+  if (!set?.size) {
+    if (window.wgpuDimension !== 'overworld' || endPortalWarmed.has(program)) return;
+    set = new Set(['0,3000,0']);
+  }
   const vanilla = window.wgpuPackBlockProgram === false,
     shift = ((now % 3600) * 0.01) % 1,
     gameTime = ((now * WORLD_TICKS_PER_SECOND) % 24000) / 24000;
@@ -641,6 +645,7 @@ function renderEndPortals(eye, now) {
     }
   }
   if (!indices.length) return;
+  endPortalWarmed.add(program);
   endPortalMesh = uploadVanillaSkyMesh(vertices, indices, endPortalMesh);
   const targets = activePassTargets[resolved.name] || [0];
   attachColorTargets(targets, colortexCurrent, true);
