@@ -50,6 +50,9 @@ window.GBufferd = (() => {
     sceneModels: () => [],
     sceneFov: () => null,
     sceneClock: () => null,
+    distantColumns: () => null,
+    distantPalette: () => [],
+    distantRevision: () => 0,
   };
   const api = {
     version: 1,

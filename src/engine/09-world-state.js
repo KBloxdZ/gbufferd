@@ -210,6 +210,8 @@ GB.programs = { summary: '', list: [] };
 GB.packLabel = '';
 GB.busy = false;
 let dhEnabled = (() => {
+    const param = new URLSearchParams(location.search).get('dh');
+    if (param === '1' || param === '0') return param === '1';
     try {
       return localStorage.getItem('gbufferd.distantHorizons') === '1';
     } catch {

@@ -940,6 +940,9 @@ window.GBufferd = (() => {
     sceneModels: () => [],
     sceneFov: () => null,
     sceneClock: () => null,
+    distantColumns: () => null,
+    distantPalette: () => [],
+    distantRevision: () => 0,
   };
   const api = {
     version: 1,
@@ -8062,6 +8065,8 @@ GB.programs = { summary: '', list: [] };
 GB.packLabel = '';
 GB.busy = false;
 let dhEnabled = (() => {
+    const param = new URLSearchParams(location.search).get('dh');
+    if (param === '1' || param === '0') return param === '1';
     try {
       return localStorage.getItem('gbufferd.distantHorizons') === '1';
     } catch {
@@ -28376,6 +28381,7 @@ const embedMethods = {
     GB.toggleSettings(open !== false);
     return open !== false;
   },
+  setDistantHorizons: on => GB.engine.distantHorizons.set(on),
   getState: () => ({
     ready: !!gl,
     busy: GB.busy,
@@ -28384,6 +28390,11 @@ const embedMethods = {
     programs: GB.programs,
     dimension: window.wgpuDimension,
     hasBuiltin: GB.hasBuiltin,
+    distantHorizons: {
+      supported: GB.engine?.distantHorizons.supported ?? false,
+      enabled: GB.engine?.distantHorizons.enabled ?? false,
+      ...(GB.engine?.distantHorizons.progress ?? { ready: 0, total: 0 }),
+    },
   }),
 };
 GB.embedMethods = embedMethods;
@@ -28734,15 +28745,115 @@ const dh = {
   colors: null,
   stats: { ready: 0, total: 0 },
 };
+function dhHostSource() {
+  if (GB.hooks.distantColumns !== GB.defaults.distantColumns) return 'host';
+  if (!sceneVoid()) return null;
+  const world = sceneWorldNow();
+  return world?.height && world.distant !== false ? 'scene' : null;
+}
 function dhActive() {
-  return (
-    dhEnabled &&
-    dhSupported &&
-    !GB.state.active &&
-    window.wgpuDimension === 'overworld' &&
-    !sceneVoid() &&
-    gbufferPrograms.has('dh_terrain')
-  );
+  if (!dhEnabled || !dhSupported || !gbufferPrograms.has('dh_terrain')) return false;
+  if (dhHostSource()) return true;
+  return !GB.state.active && window.wgpuDimension === 'overworld' && !sceneVoid();
+}
+const dhOrigin = () => (GB.state.active ? GB.state.renderOrigin : [0, 0, 0]);
+const dhEye = () => {
+  const o = dhOrigin();
+  return [cameraPosition[0] + o[0], cameraPosition[1] + o[1], cameraPosition[2] + o[2]];
+};
+function dhViewMatrix() {
+  const o = dhOrigin();
+  return o[0] || o[1] || o[2] ? M4.multiply(cameraViewMatrix, M4.translation(-o[0], -o[1], -o[2])) : cameraViewMatrix;
+}
+function dhHostPalette() {
+  if (dh.palette) return dh.palette;
+  const colors = dhBlockColors(),
+    average = blockAverageColors || {},
+    list = dhHostSource() === 'host' ? GB.hooks.distantPalette() || [] : ['grass'];
+  const rgb = value =>
+    Array.isArray(value)
+      ? value.map(v => v / 255)
+      : Number.isFinite(value)
+        ? [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255]
+        : null;
+  const material = (value, fallback) =>
+    Number.isFinite(value) ? value : (DH_MATERIAL[value] ?? DH_MATERIAL[fallback] ?? DH_MATERIAL.stone);
+  dh.palette = list.map(entry => {
+    const e = typeof entry === 'string' ? { block: entry } : entry || {},
+      name = e.block,
+      known =
+        name === 'grass'
+          ? colors.grass
+          : name
+            ? colors[name] || (average[name] || average[name + '_top'])?.map(v => v / 255)
+            : null,
+      top = rgb(e.color) || known || colors.stone,
+      side = rgb(e.side) || (name === 'grass' ? colors.dirt : top),
+      topMaterial = material(e.material, name);
+    return {
+      top: [dhPackColor(top), topMaterial],
+      side: [
+        -Infinity,
+        Infinity,
+        dhPackColor(side),
+        material(e.sideMaterial, name === 'grass' ? 'dirt' : (e.material ?? name)),
+      ],
+    };
+  });
+  return dh.palette;
+}
+function dhHostColumns(source, tile) {
+  const step = tile.size / DH_TILE,
+    request = { x: tile.x0 - step, z: tile.z0 - step, step, side: DH_SIDE, size: tile.size, level: tile.level };
+  if (source === 'host') return GB.hooks.distantColumns(request);
+  const height = sceneWorldNow()?.height;
+  if (!height) return null;
+  const heights = new Float64Array(DH_SAMPLES);
+  for (let j = 0; j < DH_SIDE; j++)
+    for (let i = 0; i < DH_SIDE; i++)
+      heights[j * DH_SIDE + i] = height(request.x + (i + 0.5) * step, request.z + (j + 0.5) * step);
+  return { height: heights };
+}
+function dhHostWords(result) {
+  const words = new Uint32Array(DH_SAMPLES * 2),
+    water = new Float32Array(words.buffer, DH_SAMPLES * 4, DH_SAMPLES);
+  for (let k = 0; k < DH_SAMPLES; k++) {
+    const raw = Math.floor(result.height?.[k]),
+      h = Number.isFinite(raw) ? Math.max(-1023, Math.min(1022, raw)) : -1023,
+      w = result.water?.[k],
+      wet = Number.isFinite(w) && w > h;
+    words[k] = (((h + 1024) & 0x7ff) | (wet ? 1 << 14 : 0) | ((result.block?.[k] ?? 0) << 16)) >>> 0;
+    water[k] = wet ? w : NaN;
+  }
+  return words;
+}
+function dhGenerateHost(batch) {
+  const source = dhHostSource(),
+    generation = dh.generation;
+  let left = batch.length;
+  dh.inFlight = true;
+  for (const tile of batch) {
+    let result = null;
+    try {
+      result = dhHostColumns(source, tile);
+    } catch (error) {
+      console.warn('distantColumns failed', error);
+    }
+    Promise.resolve(result)
+      .then(columns => {
+        if (generation !== dh.generation || dh.tiles.get(tile.key) !== tile) return;
+        if (columns) dh.meshQueue.push({ tile, data: dhHostWords(columns), offset: 0 });
+        else
+          dh.uploadQueue.push({
+            tile,
+            mesh: { bytes: new Uint8Array(0), opaqueQuads: 0, waterQuads: 0, minY: 0, maxY: 0 },
+          });
+      })
+      .catch(error => console.warn('distantColumns failed', error))
+      .finally(() => {
+        if (--left === 0) dh.inFlight = false;
+      });
+  }
 }
 function dhUniformValues() {
   if (!dhActive() || !dh.projection) return null;
@@ -28784,7 +28895,7 @@ function dhUpdateProjection() {
   p[10] = -(f + n) / (f - n);
   p[14] = (-2 * f * n) / (f - n);
   dh.projection = p;
-  const clip = M4.multiply(p, cameraViewMatrix);
+  const clip = M4.multiply(p, dhViewMatrix());
   dh.frustum = [];
   for (let axis = 0; axis < 3; axis++)
     for (const sign of [-1, 1]) {
@@ -29087,6 +29198,10 @@ function dhMeshTile(tile, data, offset) {
     minY = Infinity,
     maxY = -Infinity;
   const at = (i, j) => data[offset + (j + 1) * DH_SIDE + (i + 1)];
+  const host = tile.host ? dhHostPalette() : null,
+    hostWater = host ? new Float32Array(data.buffer, data.byteOffset + (offset + DH_SAMPLES) * 4, DH_SAMPLES) : null,
+    kindOf = v => (host ? v >>> 16 : (v >> 11) & 7),
+    hostEntry = v => host[v >>> 16] || host[0] || { top: [0x7f7f7f, 2], side: [-Infinity, Infinity, 0x7f7f7f, 2] };
   const heightOf = v => (v & 0x7ff) - 1024;
   const topOf = v => heightOf(v) + 1;
   const vertex = (o, x, y, z, normal, color, material) => {
@@ -29115,6 +29230,7 @@ function dhMeshTile(tile, data, offset) {
   };
   const packedTop = new Map();
   const topPacked = value => {
+    if (host) return hostEntry(value).top;
     const key = value & 0xf03800;
     let entry = packedTop.get(key);
     if (!entry) {
@@ -29149,7 +29265,7 @@ function dhMeshTile(tile, data, offset) {
   const wall = (side, x0, z0, x1, z1, top, bottom, value) => {
     if (top <= bottom) return;
     const surface = DH_SURFACES[(value >> 11) & 7] || 'stone';
-    for (const [low, high, packed, material] of wallSegments(surface, top)) {
+    for (const [low, high, packed, material] of host ? [hostEntry(value).side] : wallSegments(surface, top)) {
       const y0 = Math.max(bottom, low),
         y1 = Math.min(top, high);
       if (y1 <= y0) continue;
@@ -29160,7 +29276,8 @@ function dhMeshTile(tile, data, offset) {
     }
   };
   // top faces: runs along x, runs with the same span and key in the next row grow into one rectangle
-  const topKey = v => (topOf(v) + 1024) | (((v >> 11) & 7) << 12) | ((v >>> 20) << 16);
+  const topKey = v =>
+    host ? topOf(v) + 1024 + (v >>> 16) * 4096 : (topOf(v) + 1024) | (((v >> 11) & 7) << 12) | ((v >>> 20) << 16);
   let open = new Map();
   const emitTop = rect => {
     const y = topOf(rect.value),
@@ -29235,11 +29352,7 @@ function dhMeshTile(tile, data, offset) {
           valid = top > bottom;
         }
         const same =
-          valid &&
-          start >= 0 &&
-          top === runTop &&
-          bottom === runBottom &&
-          ((value >> 11) & 7) === ((runValue >> 11) & 7);
+          valid && start >= 0 && top === runTop && bottom === runBottom && kindOf(value) === kindOf(runValue);
         if (start >= 0 && !same) {
           if (alongX)
             wall(
@@ -29274,12 +29387,12 @@ function dhMeshTile(tile, data, offset) {
       }
     }
   }
-  if (tile.level < DH_TREE_LEVELS)
+  if (!host && tile.level < DH_TREE_LEVELS)
     dhMeshTrees(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
       minY = Math.min(minY, low);
       maxY = Math.max(maxY, high);
     });
-  if (tile.distance < DH_PLANT_DISTANCE)
+  if (!host && tile.distance < DH_PLANT_DISTANCE)
     dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, (low, high) => {
       minY = Math.min(minY, low);
       maxY = Math.max(maxY, high);
@@ -29287,36 +29400,26 @@ function dhMeshTile(tile, data, offset) {
   const opaqueQuads = quads,
     waterY = RIVER_LEVEL + 0.875,
     waterColor = dhPackColor(colors.water);
+  const levelAt = host ? (i, j) => hostWater[(j + 1) * DH_SIDE + (i + 1)] : () => waterY;
   for (let j = 0; j < DH_TILE; j++) {
     const z0 = tile.z0 + j * s,
       z1 = z0 + s;
-    let run = -1;
+    let run = -1,
+      runY = waterY;
     for (let i = 0; i <= DH_TILE; i++) {
-      const wet = i < DH_TILE && (at(i, j) >> 14) & 1;
-      if (run >= 0 && !wet) {
+      const wet = i < DH_TILE && (at(i, j) >> 14) & 1,
+        y = wet ? levelAt(i, j) : runY;
+      if (run >= 0 && (!wet || y !== runY)) {
         const x0 = tile.x0 + run * s,
           x1 = tile.x0 + i * s;
-        quad(
-          x0,
-          waterY,
-          z0,
-          x0,
-          waterY,
-          z1,
-          x1,
-          waterY,
-          z1,
-          x1,
-          waterY,
-          z0,
-          DH_NORMALS.up,
-          waterColor,
-          DH_MATERIAL.water,
-        );
-        maxY = Math.max(maxY, waterY);
+        quad(x0, runY, z0, x0, runY, z1, x1, runY, z1, x1, runY, z0, DH_NORMALS.up, waterColor, DH_MATERIAL.water);
+        maxY = Math.max(maxY, runY);
         run = -1;
       }
-      if (wet && run < 0) run = i;
+      if (wet && run < 0) {
+        run = i;
+        runY = y;
+      }
     }
   }
   return {
@@ -29341,11 +29444,12 @@ function dhWorkerSource() {
     `const dhPackColor = ${dhPackColor};`,
     `const DH_NORMALS = ${JSON.stringify(DH_NORMALS)};`,
     'const dh = {};',
-    'let workerColors = null;',
-    'const dhBlockColors = () => workerColors;',
+    'let workerColors = null, workerPalette = null;',
+    'const dhBlockColors = () => workerColors, dhHostPalette = () => workerPalette;',
     String(dhMeshTile),
     `onmessage = ({ data: job }) => {
   if (job.colors) workerColors = job.colors;
+  if (job.palette) workerPalette = job.palette;
   const mesh = dhMeshTile(job.tile, job.data, 0);
   postMessage({ id: job.id, buffer: mesh.bytes.buffer, opaqueQuads: mesh.opaqueQuads, waterQuads: mesh.waterQuads, minY: mesh.minY, maxY: mesh.maxY }, [mesh.bytes.buffer]);
 };`,
@@ -29389,26 +29493,36 @@ function dhWorkers() {
 function dhSendToWorkers() {
   const workers = dhWorkers();
   if (!workers) return false;
-  const colors = dhBlockColors();
+  const colors = dhBlockColors(),
+    palette = dhHostSource() ? dhHostPalette() : null;
   while (dh.meshQueue.length) {
     const target = workers.reduce((a, b) => (b.busy < a.busy ? b : a));
     if (target.busy >= 3) break;
     const { tile, data, offset } = dh.meshQueue.shift();
     if (dh.tiles.get(tile.key) !== tile || tile.state !== 'generating') continue;
     const id = (dh.jobId = (dh.jobId || 0) + 1),
-      slice = data.slice(offset, offset + DH_SAMPLES);
+      slice = data.slice(offset, offset + (tile.host ? 2 : 1) * DH_SAMPLES);
     dh.jobs.set(id, { tile, generation: dh.generation });
     target.busy++;
     target.worker.postMessage(
       {
         id,
-        tile: { x0: tile.x0, z0: tile.z0, size: tile.size, level: tile.level },
+        tile: {
+          x0: tile.x0,
+          z0: tile.z0,
+          size: tile.size,
+          level: tile.level,
+          distance: tile.distance,
+          host: tile.host,
+        },
         data: slice,
         colors: target.colors === colors ? null : colors,
+        palette: palette && target.palette !== palette ? palette : null,
       },
       [slice.buffer],
     );
     target.colors = colors;
+    if (palette) target.palette = palette;
   }
   return true;
 }
@@ -29445,7 +29559,7 @@ function dhMeshPlants(tile, s, at, heightOf, topOf, colors, quad, grow) {
         if (chance < 0.014 * Math.max(1, s)) cross(x, y, z, 0.8 * scale, 0.7 * scale, paint('deadBush'));
         continue;
       }
-      if (chance > 0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392))) continue;
+      if (chance > (0.3 + 0.28 * (0.5 + gradientNoise(x, z, 26, 0x4392))) * Math.min(0.6, 1.2 / s)) continue;
       const kind = hashNoise(x, z, 0x115e),
         forest = ((value >>> 16) & 255) / 255;
       if (kind < 0.055)
@@ -29577,6 +29691,8 @@ function dhClear() {
   dh.wanted = [];
   dh.centerX = dh.centerZ = NaN;
   dh.colors = null;
+  dh.palette = null;
+  for (const entry of dh.workers || []) entry.palette = null;
   dh.waterBuilt = 0;
   dh.waterDirty = true;
   dh.stats = { ready: 0, total: 0 };
@@ -29600,16 +29716,24 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
     if (dh.tiles.size || dh.retiring.size) dhClear();
     return;
   }
+  const source = dhHostSource(),
+    revision = source === 'host' ? GB.hooks.distantRevision() : source === 'scene' ? sceneWorldRevision : null;
+  if (source !== dh.hostSource || revision !== dh.hostRevision) {
+    dhClear();
+    dh.hostSource = source;
+    dh.hostRevision = revision;
+  }
   dhUpdateProjection();
-  const cx = Math.floor(cameraPosition[0] / 64) * 64 + 32,
-    cz = Math.floor(cameraPosition[2] / 64) * 64 + 32;
+  const eye = dhEye(),
+    cx = Math.floor(eye[0] / 64) * 64 + 32,
+    cz = Math.floor(eye[2] / 64) * 64 + 32;
   if (cx !== dh.centerX || cz !== dh.centerZ) {
     dh.centerX = cx;
     dh.centerZ = cz;
     const next = new Map();
     for (const want of dhSelectTiles(cx, cz)) {
       const old = dh.tiles.get(want.key);
-      next.set(want.key, old || { ...want, state: 'queued' });
+      next.set(want.key, old || { ...want, host: !!source, state: 'queued' });
     }
     for (const [key, tile] of dh.tiles) if (!next.has(key) && tile.state === 'ready') dh.retiring.add(tile);
     dh.tiles = next;
@@ -29621,8 +29745,8 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
   if (dh.queue.length && yawBucket !== dh.queueYaw) {
     dh.queueYaw = yawBucket;
     const order = tile => {
-      const dx = tile.x0 + tile.size / 2 - cameraPosition[0],
-        dz = tile.z0 + tile.size / 2 - cameraPosition[2],
+      const dx = tile.x0 + tile.size / 2 - eye[0],
+        dz = tile.z0 + tile.size / 2 - eye[2],
         center = Math.hypot(dx, dz) || 1;
       const along = (dx * Math.sin(yaw) - dz * Math.cos(yaw)) / center;
       return (tile.distance + 48) * (along < -0.35 ? 4 : along < 0.35 ? 1.6 : 1);
@@ -29650,10 +29774,11 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
     dh.meshQueue.length < DH_BATCH &&
     dh.uploadQueue.length < DH_BATCH
   ) {
-    const batch = dh.queue.splice(0, DH_BATCH);
+    const batch = dh.queue.splice(0, source ? 2 : DH_BATCH);
     for (const tile of batch) tile.state = 'generating';
     if (dh.waitSince) dh.waitSince = now;
-    dhGenerate(batch);
+    if (source) dhGenerateHost(batch);
+    else dhGenerate(batch);
   }
   let ready = 0;
   for (const tile of dh.wanted) if (tile.state === 'ready') ready++;
@@ -29677,6 +29802,7 @@ function dhUpdate(budgetMs = pendingChunkKeys.length || meshJob ? 1.5 : 6) {
 }
 
 function dhLoadedRadius() {
+  if (GB.state.active && !sceneVoid()) return RENDER_CHUNK_RADIUS;
   const cx = Math.floor(cameraPosition[0] / CHUNK_SIZE),
     cz = Math.floor(cameraPosition[2] / CHUNK_SIZE),
     key = cx + ',' + cz + ',' + worldChunks.size + ',' + RENDER_CHUNK_RADIUS;
@@ -29704,7 +29830,7 @@ function dhFadeFar() {
   return dh.fadeFar;
 }
 function dhCoveredByChunks(tile) {
-  if (tile.maxY === undefined) return false;
+  if (tile.maxY === undefined || (GB.state.active && !sceneVoid())) return false;
   const dx = Math.max(Math.abs(tile.x0 - cameraPosition[0]), Math.abs(tile.x0 + tile.size - cameraPosition[0])),
     dz = Math.max(Math.abs(tile.z0 - cameraPosition[2]), Math.abs(tile.z0 + tile.size - cameraPosition[2])),
     dy = Math.max(Math.abs(tile.minY - cameraPosition[1]), Math.abs(tile.maxY - cameraPosition[1]));
@@ -29788,7 +29914,7 @@ function renderDistantTerrain(eye, now) {
     gl.disable(gl.BLEND);
     applyPackBlend('dh_terrain', targets);
     gl.useProgram(program);
-    setUniforms(program, cameraViewMatrix, dh.projection, eye, now);
+    setUniforms(program, dhViewMatrix(), dh.projection, eye, now);
     u1f(program, 'far', dhFadeFar());
     for (const tile of tiles) {
       if (!tile.opaqueQuads) continue;
@@ -29867,7 +29993,7 @@ function renderDistantWater(eye, now) {
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   applyPackBlend(resolved, targets);
   gl.useProgram(program);
-  setUniforms(program, cameraViewMatrix, dh.projection, eye, now);
+  setUniforms(program, dhViewMatrix(), dh.projection, eye, now);
   u1f(program, 'far', dhFadeFar());
   gl.bindVertexArray(water.vao);
   gl.drawElements(gl.TRIANGLES, water.quads * 6, gl.UNSIGNED_INT, 0);

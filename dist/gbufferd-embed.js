@@ -16,6 +16,8 @@
       const url = new URL(this.options.src, location.href);
       url.searchParams.set('embed', '1');
       if (!this.options.ui) url.searchParams.set('noui', '1');
+      if (this.options.distantHorizons !== undefined)
+        url.searchParams.set('dh', this.options.distantHorizons ? '1' : '0');
       for (const key of ['dimension', 'time', 'weather', 'yaw', 'pitch'])
         if (this.options[key] !== undefined) url.searchParams.set(key, String(this.options[key]));
 
@@ -140,6 +142,9 @@
     }
     getState() {
       return this.call('getState');
+    }
+    setDistantHorizons(on = true) {
+      return this.call('setDistantHorizons', [on]);
     }
     destroy() {
       removeEventListener('message', this.onMessage);

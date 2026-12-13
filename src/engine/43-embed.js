@@ -33,6 +33,7 @@ const embedMethods = {
     GB.toggleSettings(open !== false);
     return open !== false;
   },
+  setDistantHorizons: on => GB.engine.distantHorizons.set(on),
   getState: () => ({
     ready: !!gl,
     busy: GB.busy,
@@ -41,6 +42,11 @@ const embedMethods = {
     programs: GB.programs,
     dimension: window.wgpuDimension,
     hasBuiltin: GB.hasBuiltin,
+    distantHorizons: {
+      supported: GB.engine?.distantHorizons.supported ?? false,
+      enabled: GB.engine?.distantHorizons.enabled ?? false,
+      ...(GB.engine?.distantHorizons.progress ?? { ready: 0, total: 0 }),
+    },
   }),
 };
 GB.embedMethods = embedMethods;

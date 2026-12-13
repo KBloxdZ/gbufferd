@@ -42,6 +42,7 @@ A complete page with buttons for every call is in [`examples/embed.html`](../exa
 | `weather` | `'clear'` | `'clear'`, `'rain'` or `'thunder'` |
 | `yaw`, `pitch` | | start direction of the camera, in radians |
 | `title` | `'GBufferd'` | title of the iframe, for screen readers |
+| `distantHorizons` | last setting | `true` turns on the LOD terrain far past the normal chunks (out to 900 chunks), `false` turns it off. Only packs with `dh_terrain` draw it |
 
 Without `pack` or `modrinth` the viewer starts with the vanilla look and waits.
 
@@ -63,6 +64,7 @@ Every method returns a promise. Calls made before the viewer is ready wait for i
 | `screenshot(type?)` | `Blob` | waits until the pack's pipelines are built, then returns a PNG (or `'image/jpeg'`, `'image/webp'`) |
 | `showUI(show)` | `show` | toolbar, hotbar and crosshair on or off |
 | `openSettings(open?)` | `open` | the pack's settings screen |
+| `setDistantHorizons(on)` | `on` | LOD terrain on or off; reloads the pack, because packs compile differently with it. Returns `false` when the pack has no `dh_terrain` |
 | `getState()` | state | see below |
 | `destroy()` | | removes the iframe and rejects calls that are still running |
 
@@ -77,6 +79,7 @@ The state looks like this:
   programs: { ready: 31, total: 31, compute: 0, summary: '31/31 shader programs compiled', list: [{ name: 'gbuffers_terrain', state: 'ready' }, ...] },
   dimension: 'overworld',
   hasBuiltin: false,
+  distantHorizons: { supported: true, enabled: true, ready: 1052, total: 1052 }, // ready/total count LOD tiles
 }
 ```
 
@@ -200,3 +203,43 @@ grass, with `dirtDepth` dirt and stone below) and put only the extra blocks (tre
 Move the camera with `GBufferd.embedMethods.setCamera(...)` every frame. `GBufferd.renderedFrames()` counts finished
 frames, so a recorder can wait for it to grow and then copy the canvas. Block names are the ones GBufferd knows
 (`grass`, `dirt`, `stone`, `sand`, `gravel`, `snow`, `oak_log`, `oak_leaves`, `birch_log`, ...).
+
+### Distant Horizons for your world
+
+With `distantHorizons` on, GBufferd draws LOD terrain past the real chunks, like the Distant Horizons mod. A
+`sceneWorld` with `height(x, z)` gets it for free: GBufferd samples the heightmap and draws grass tops with dirt
+walls. `distant: false` in the scene world turns that off.
+
+Any other world hands the columns over itself with `distantColumns`. GBufferd asks for one tile at a time:
+
+```js
+api.registerHooks({
+  // the top block of a column decides its colour, like in Distant Horizons
+  distantPalette: () => ['grass', 'stone', { color: [214, 200, 150], material: 'sand' }, { color: 0xf0f4f8, side: [120, 120, 120], material: 'snow' }],
+  distantColumns: ({ x, z, step, side }) => {
+    const height = new Int16Array(side * side), block = new Uint8Array(side * side), water = new Float32Array(side * side).fill(NaN);
+    for (let j = 0; j < side; j++)
+      for (let i = 0; i < side; i++) {
+        const k = j * side + i, top = myHeight(x + (i + 0.5) * step, z + (j + 0.5) * step);
+        height[k] = top;
+        block[k] = top > 100 ? 1 : 0;
+        if (top < 62) water[k] = 62.875;
+      }
+    return { height, block, water }; // or a promise of it, or null for an empty tile
+  },
+  distantRevision: () => worldVersion, // raise it and every tile is built again
+});
+```
+
+| | |
+|---|---|
+| request | `x`, `z`: corner of the first column; `step`: width of a column in blocks (1 near the camera, up to 128 far away); `side`: columns per row (`side * side` in total, row by row); `size` and `level` of the tile |
+| `height` | y of the top block of every column. For `step` above 1 the highest block in the column looks best |
+| `block` | index into `distantPalette()` (0 when left out) |
+| `water` | y of the water surface, `NaN` or `null` where there is none |
+| palette entry | a block name GBufferd knows (`'grass'`, `'stone'`, `'sand'`, `'snow'`, `'oak_leaves'`, ...) or `{ block?, color?, side?, material? }`. `color` and `side` are `[r, g, b]` from 0 to 255 or `0xRRGGBB`; `side` is the colour of the walls; `material` is a block name or a Distant Horizons material id and tells the pack how to shade it (leaves wave, water reflects, ...) |
+
+`distantColumns` runs on your page's main thread, two tiles at a time. Keep it fast or answer with a promise from
+a worker. A host that brings its own chunk meshes and moves `renderOrigin` gets the LOD terrain in world space,
+GBufferd shifts it along.
+
